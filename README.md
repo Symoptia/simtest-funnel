@@ -199,7 +199,7 @@ All common tasks are available through `make`:
 | --- | --- |
 | `make help` | Show all targets with descriptions |
 | `make build` | Build Rust workspace + maturin develop + pnpm build |
-| `make test` | Run all three language test suites |
+| `make test` | Run all test suites (Rust, Python, JS, docs build, release tooling) |
 | `make test-rust` | `cargo test --workspace` |
 | `make test-python` | `pytest tests/python/` + `python/simtest-funnel-mcp/tests` |
 | `make test-js` | vitest (JavaScript/TypeScript) |
@@ -208,7 +208,7 @@ All common tasks are available through `make`:
 | `make build-sdk` | Build the `@simtest-js/funnel` SDK (wasm glue + dist) |
 | `make demo` | Build the browser demo into `target/doc/demo/` |
 | `make demo-serve` | Run the demo dev server (Vite) for local preview |
-| `make lint` | Run all linters |
+| `make lint` | Run all linters (incl. shellcheck of `scripts/release/`) |
 | `make lint-rust` | Clippy + `cargo fmt` check |
 | `make lint-js` | Biome check (JavaScript/TypeScript) |
 | `make lint-python` | mypy --strict (`simtest-funnel-mcp`) |
@@ -217,6 +217,8 @@ All common tasks are available through `make`:
 | `make fmt-js` | Biome format write |
 | `make clean` | Remove all build artifacts |
 | `make check-secrets` | Validate `.env` vars and GitHub Secrets |
+| `make test-release` | Release tooling unit tests (node:test) |
+| `make release-dry-run` | Rehearse both release lines on a scratch clone (publishes nothing) |
 
 ---
 
@@ -251,6 +253,16 @@ the workspace with `uv run`. See the [package README](python/simtest-funnel-mcp/
 for the tools, the tolerance coefficients, where plot files may be written,
 and Claude Desktop configuration.
 
+**Versions.** The repository has two version lines. The Rust crate, the
+Python library and the npm package share one version (tags `v<version>`,
+[CHANGELOG.md](CHANGELOG.md)). The MCP server has its own `0.x` line (tags
+`mcp-v<version>`, [its changelog](python/simtest-funnel-mcp/CHANGELOG.md)),
+pins one exact library version, is released from `beta` only and gets a
+patch release whenever the library releases there;
+`simtest-funnel-mcp --version` shows both. Which line a commit releases
+depends on the files it changes (see
+[MAINTAINER.md](MAINTAINER.md#release-lines)).
+
 ---
 
 ## Browser demo
@@ -282,6 +294,11 @@ A `lefthook` commit-msg hook validates every commit message. Common prefixes:
 - `docs:` — documentation only
 - `test:` — adding or updating tests
 - `ci:` — CI/CD changes
+
+`feat` and `fix` release the line(s) whose files the commit changes:
+`python/simtest-funnel-mcp/` and `plugins/simtest-funnel/` the MCP server,
+everything else except `uv.lock` the libraries. Use the scopes `mcp` and
+`skill` for server and skill commits.
 
 ---
 

@@ -27,12 +27,16 @@ simtest-funnel/
 │   └── simtest-funnel-mcp/        # Local MCP server → simtest-funnel-mcp (PyPI)
 ├── tests/
 │   └── python/                    # pytest integration tests
+├── plugins/
+│   └── simtest-funnel/            # Agent skill (+ evals); released with the MCP server
 ├── scripts/                       # Helper scripts (secrets, setup)
+│   └── release/                   # Release tooling: path filter, pin guard, dry run
 ├── scratch/                       # Plans and working documents
 ├── .github/                       # CI workflows, Dependabot, copilot-instructions
 ├── Cargo.toml                     # Workspace root
 ├── pyproject.toml                 # Python project config (uv / maturin)
 ├── package.json                   # pnpm workspace root
+├── release.config.cjs             # semantic-release config of both release lines
 ├── Makefile                       # All dev commands
 ├── lefthook.yml                   # Git hooks (pre-commit, commit-msg)
 ├── LICENSE                        # MIT — 2026 Symoptia AB
@@ -68,7 +72,7 @@ All targets are defined in the `Makefile`:
 | --- | --- |
 | `make help` | Show all targets with descriptions |
 | `make build` | Build Rust workspace + maturin develop + pnpm build |
-| `make test` | Run all three language test suites |
+| `make test` | Run all test suites (Rust, Python, JS, docs build, release tooling) |
 | `make test-rust` | `cargo test --workspace` |
 | `make test-python` | `pytest tests/python/` + the `simtest-funnel-mcp` tests |
 | `make test-js` | vitest (JavaScript/TypeScript) |
@@ -84,6 +88,9 @@ All targets are defined in the `Makefile`:
 | `make fmt-js` | Biome format write |
 | `make clean` | Remove all build artifacts |
 | `make check-secrets` | Validate `.env` vars and GitHub Secrets |
+| `make test-release` | Release tooling unit tests (node:test: path filter, release scripts, config) |
+| `make lint-release` | shellcheck of `scripts/release/*.sh` (part of `make lint`) |
+| `make release-dry-run` | Rehearse both release lines on a scratch clone with a local remote (publishes nothing) |
 
 ---
 
@@ -183,6 +190,13 @@ Enforced by a `lefthook` commit-msg hook. Common prefixes:
 
 Format: `type(scope): description` — e.g. `feat(core): add tolerance parameter`
 
+Scopes in use: `core`, `python`, `sdk`, `wasm`, `cli` (libraries), `mcp`
+(MCP server), `skill` (agent skill/plugin), `release`, `deps`. The scope is
+for readers only: which version line a commit releases depends on the files
+it changes (see "Releasing"). `!` / `BREAKING CHANGE` bumps the server's
+minor version while it is in `0.x`; the library line's preset ignores `!`
+(use a `BREAKING CHANGE:` footer there).
+
 ---
 
 ## Testing
@@ -201,13 +215,30 @@ Run all at once with `make test`.
 
 ## Releasing
 
-Releases are automated via **semantic-release** on the `main` and `beta`
-branches:
+Releases are automated via **semantic-release** (`release.config.cjs`,
+`.github/workflows/release.yml`) on pushes to `main` and `beta`, as **two
+version lines** (details, bootstrap, recovery: `MAINTAINER.md`, "Release
+Procedures"):
 
-- Merging to `main` triggers a stable release.
-- Merging to `beta` triggers a pre-release.
-- Version bumps, changelogs, Git tags, and package publishing are handled
-  automatically based on Conventional Commit messages.
+- **Library line** (`v<version>` tags, root `CHANGELOG.md`): Rust crate,
+  Python library `simtest-funnel`, npm SDK, docs site, one shared version.
+  `beta` releases pre-releases (`1.0.0-beta.N`, PyPI `1.0.0bN`), `main`
+  stable versions.
+- **Server line** (`mcp-v<version>` tags,
+  `python/simtest-funnel-mcp/CHANGELOG.md`): `simtest-funnel-mcp`, its own
+  `0.x` version, final versions from `beta` only, pinning one exact library
+  version (`simtest-funnel==<V>`); every library release on `beta` is
+  followed in the same run by a server patch that moves the pin.
+- A `feat`/`fix`/`perf`/breaking commit releases the server line when it
+  changes `python/simtest-funnel-mcp/` or `plugins/simtest-funnel/`, the
+  library line when it changes any other file except `uv.lock`, both when
+  it touches both. Keep server-only changes out of library files (and vice
+  versa) to avoid releasing a line by accident; use `ci`, `chore`, `docs`,
+  `test` or `refactor` for changes that should release nothing.
+- Never edit versions, the pin or the changelogs by hand; never create
+  `v*` / `mcp-v*` tags by hand (the one-time bootstrap tag excepted).
+- Check what a push would release: `gh workflow run release.yml --ref beta`
+  (dry run) or `make release-dry-run` (local rehearsal).
 
 ---
 

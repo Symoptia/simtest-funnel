@@ -5,9 +5,6 @@ from __future__ import annotations
 import asyncio
 import importlib.metadata
 import re
-import shutil
-import subprocess
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -238,37 +235,3 @@ def test_python_packages_report_pep_440_versions() -> None:
     assert parser.format_help()  # --version prints the same string
     action = next(a for a in parser._actions if "--version" in a.option_strings)
     assert action.version == f"%(prog)s {mcp_version}"  # type: ignore[attr-defined]
-
-
-RELEASE_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "release-python-versions.sh"
-
-
-@pytest.mark.skipif(
-    not RELEASE_SCRIPT.is_file() or sys.platform != "linux",
-    reason="repository release script (GNU sed) not available",
-)
-@pytest.mark.parametrize(
-    ("semver", "pep440"),
-    [("1.0.0-beta.22", "1.0.0b22"), ("1.0.0", "1.0.0"), ("1.1.0-rc.2", "1.1.0rc2"),
-     ("0.1.0-alpha.1", "0.1.0a1")],
-)
-def test_release_writes_pep_440_versions(tmp_path: Path, semver: str, pep440: str) -> None:
-    root = RELEASE_SCRIPT.parents[1]
-    files = ["crates/simtest-funnel-python/pyproject.toml", "python/simtest-funnel-mcp/pyproject.toml"]
-    (tmp_path / "scripts").mkdir()
-    shutil.copy(RELEASE_SCRIPT, tmp_path / "scripts")
-    for f in files:
-        (tmp_path / f).parent.mkdir(parents=True)
-        shutil.copy(root / f, tmp_path / f)
-    subprocess.run(
-        ["bash", str(tmp_path / "scripts" / RELEASE_SCRIPT.name), semver], check=True,
-        capture_output=True,
-    )
-    for f in files:
-        assert f'\nversion = "{pep440}"\n' in (tmp_path / f).read_text("utf-8"), f
-    assert f'"simtest-funnel=={pep440}"' in (tmp_path / files[1]).read_text("utf-8")
-    bad = subprocess.run(
-        ["bash", str(tmp_path / "scripts" / RELEASE_SCRIPT.name), "1.0"], capture_output=True,
-        check=False,
-    )
-    assert bad.returncode != 0

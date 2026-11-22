@@ -8,8 +8,10 @@ change:
 
 - One semantic-release run (`.releaserc.json`, branches `main` and `beta`
   as pre-release) on every push to either branch. `prepareCmd` writes the
-  version into `Cargo.toml`, both library `pyproject.toml` files and the
-  server's, rewrites the server's pin `simtest-funnel==<version>`, and runs
+  version into `Cargo.toml` and, through `scripts/release-python-versions.sh`
+  (commit 9cfd748), the PEP 440 form (`1.0.0b22`) into the library's and
+  the server's `pyproject.toml` and the server's pin
+  `simtest-funnel==<version>`, and runs
   `scripts/release-refresh-lockfiles.sh` (`cargo update --workspace`,
   `uv lock`, then fails on any lockfile line change other than `version =`).
   Release commit `chore(release): X [skip ci]`, tag `vX`, one GitHub
@@ -26,13 +28,17 @@ change:
 - The server's `__version__` comes from its distribution metadata and is
   passed to `MCPServer(..., version=__version__)`; `serverInfo.version`
   therefore already follows whatever version the package carries.
-- `python-distribution` exists only in the in-flight change
-  `add-cross-platform-wheels`; its delta here is MODIFIED, so that change
-  must be archived first (validate reports this as an info).
-- PyPI on 2026-11-22: `simtest-funnel-mcp` has `1.0.0b12` … `1.0.0b21`
-  only, `simtest-funnel` has `1.0.0b3` … `1.0.0b21` only, nothing yanked.
-  The local `beta` is one commit behind `origin/beta`
-  (`chore(release): 1.0.0-beta.21`).
+- `python-distribution` came from `add-cross-platform-wheels`, which is
+  archived, so the MODIFIED delta here has its target.
+- PyPI on 2026-11-22 (planning): `simtest-funnel-mcp` had `1.0.0b12` …
+  `1.0.0b21` only, `simtest-funnel` `1.0.0b3` … `1.0.0b21`, nothing
+  yanked. At implementation time `origin/beta` is `52a1b78`
+  (`chore(release): 1.0.0-beta.22`, tag `v1.0.0-beta.22`, which also
+  released `simtest-funnel-mcp 1.0.0b22`), on top of `2236fd1`. The
+  superseded server releases are therefore `1.0.0b12` … `1.0.0b22`, unless
+  further releases happen before the split is pushed (see §1).
+- The agent skill lives in `plugins/simtest-funnel/` (commit c476f98), its
+  consistency tests in `python/simtest-funnel-mcp/tests/test_mcp_skill.py`.
 - semantic-release keeps the channel of each release in a git note
   `refs/notes/semantic-release-<tag>` (`{"channels":["beta"]}` on the
   remote for every `v1.0.0-beta.N`); a tag without a note is not found as a
@@ -56,6 +62,9 @@ stated, pip 25.0.1.
 | E6 | `1.0.0bN` yanked, `0.1.0b1` or `0.1.0` present | uv and pip, default and with pre-releases allowed: the 0.x version. |
 | E7 | `1.0.0bN` yanked, request `==1.0.0b21` | uv and pip install it with a yank warning; `uvx server@1.0.0b21` works too (the `@` form accepts a PEP 440 pre-release string). A range `>=1.0.0b1` that only yanked versions satisfy fails in both. |
 | E8 | `uvx fakemcp` with `1.0.0b21` cached, then the index changed to yanked `1.0.0bN` + `0.1.0` | Plain `uvx fakemcp` kept running `1.0.0b21`; `uvx fakemcp@latest` switched to `0.1.0`, and plain `uvx` used `0.1.0` afterwards. |
+| E10 | (implementation) semantic-release 25.0.9 `getTagsNotes`: `git log --tags --no-walk --format=%d%x09%N --notes=refs/notes/semantic-release*` | Notes are read **per commit**: all tags on one commit get the same parsed note. With `mcp-v0.0.0` (`[null]`) on the `v1.0.0-beta.22` commit, the library line lost the `beta` channel of `v1.0.0-beta.22` and computed `1.0.0-beta.22` again from `v1.0.0-beta.21` (rehearsal). Tags of the two lines must never share a commit; release commits never do (each line commits before tagging), so only the bootstrap tag is at risk. |
+| E11 | (implementation) `uv lock` (0.11.25) after setting the library's version to `1.0.0b99` while the server pins `==1.0.0b21` | Resolves; only the library's `version =` line in `uv.lock` changes. The workspace source overrides the specifier, so a lagging pin never breaks the workspace or the lockfile guard. |
+| E12 | (implementation) `scripts/release/dry-run.sh --migration origin/beta` (full release runs of both lines against a local bare remote, offline) | All scenarios of the table in tasks 2.4 pass; see the implementation report in tasks.md. |
 | E9 | semantic-release 25.0.9 dry runs (`--dry-run --no-ci`, local bare remote) with two configs and a local path-filter plugin (`sr/path-filter.mjs`) | Library config (`tagFormat v${version}`, server paths excluded) on `beta`: `1.0.0-beta.22` from a `fix` outside the server. Server config (`tagFormat mcp-v${version}`) with a bootstrap tag `mcp-v0.0.0`: `0.1.0-beta.1` on a pre-release `beta`, `0.1.0` on `main` once the tag's note lists channel `null`. A pin change with no server commit gave a patch (`0.1.0-beta.2`). `releaseRules [{breaking: true, release: "minor"}]` with the `conventionalcommits` preset turned `feat(mcp)!:` into a minor. The default (angular) preset, used by today's config, does **not** recognise `!` at all. The `conventionalcommits` preset's latest major refused to render notes with the writer bundled by the latest release-notes-generator (versions must be pinned together). Without a note, a tag is not found as a previous release on the pre-release branch. |
 
 ### Documentation read on 2026-11-22
@@ -88,11 +97,11 @@ stated, pip 25.0.1.
 
 ## Decisions
 
-Items marked **(not yet confirmed by the owner)** are design choices with a
-recommendation. The tasks follow the recommendation; changing one changes
-only the named tasks.
+The owner confirmed option D of §1 and accepted the recommendations of §2,
+§4 and §11 as written (2026-11-22). This is a beta line: no compatibility
+with earlier betas is kept.
 
-### 1. Version ordering: yank `1.0.0bN`, release stable 0.x from `beta` (not yet confirmed by the owner)
+### 1. Version ordering: yank `1.0.0bN`, release stable 0.x from `beta` (confirmed: option D)
 
 The headline choice. Options, with the consequences established above:
 
@@ -116,11 +125,15 @@ simtest-funnel-mcp@latest` or a cache clean), and it does not free the
 version numbers (the server's own future 1.0 pre-releases must not be
 `1.0.0bN`; use `1.0.0rc1` or none).
 
-Recommendation D: the server line releases final 0.x versions on pushes to
-`beta` only; after server `0.1.0` is on PyPI the owner yanks `1.0.0b12` …
-`1.0.0b21` with the reason "Superseded by the 0.x line: simtest-funnel-mcp
-0.1.0 and later". The yank comes after `0.1.0` because with every version
-yanked a plain install finds nothing (E7). Not deleted (F).
+Decision D (confirmed): the server line releases final 0.x versions on
+pushes to `beta` only, starting at `0.1.0`, with no server pre-releases;
+after server `0.1.0` is installable from PyPI the owner yanks every
+`1.0.0bN` server release (`1.0.0b12` … `1.0.0b22` as of the implementation,
+plus any later one published before the split) in PyPI's web interface with
+the reason "Superseded by the 0.x line: simtest-funnel-mcp 0.1.0 and
+later" (a manual owner step in `MAINTAINER.md`). The yank comes after
+`0.1.0` because with every version yanked a plain install finds nothing
+(E7). Not deleted (F).
 
 The exact pin of a library pre-release by a final server (the owner's
 question) is safe today on every uv and pip version (E1), because the
@@ -134,15 +147,19 @@ the owner then (Open Questions). Option C is the fallback if the owner
 wants no final server before library 1.0.0; it changes §3 and tasks 2.2
 and 2.3.
 
-### 2. Commit assignment by path, with a local plugin (not yet confirmed by the owner)
+### 2. Commit assignment by path, with a local plugin (accepted)
 
 semantic-release analyses every commit since the last tag of its
 `tagFormat`; it has no path filter. A local plugin
 (`scripts/release/path-filter.mjs`, about 50 lines, E9) wraps
 `@semantic-release/commit-analyzer` and `release-notes-generator`, keeps
 only the commits whose changed files (`git diff-tree`) match the line's
-include/exclude prefixes, and for the server line forces at least a patch
-when the pin would change (§4). Server set: `python/simtest-funnel-mcp/`
+include/exclude entries (a trailing `/` means a directory, anything else an
+exact file), and for the server line forces at least a patch when the pin
+would change (§4). It also writes a JSON report (`RELEASE_REPORT`) that the
+dry run reads, and in `--dry-run` mode accepts the library's next version
+(`RELEASE_LIB_VERSION`) so the server's predicted pin is the one the real
+run would write. Server set: `python/simtest-funnel-mcp/`
 and `plugins/simtest-funnel/` (the plugin's version equals the server's,
 `add-claude-skill` §6, so skill edits must cut a server release). Library
 set: everything else except `uv.lock`, which no published artifact uses
@@ -159,40 +176,70 @@ which is out of proportion for one extra line.
 
 ### 3. Two release configurations and jobs
 
-- `.releaserc.json` stays the library config: same branches and plugins,
-  `tagFormat "v${version}"`, path filter (exclude the server set),
-  `prepareCmd` without the server lines, git assets without the server's
-  `pyproject.toml`. `successCmd` writes `.release-version` as today.
-- `release-mcp.config.cjs` (or JSON): `branches: ["beta"]`, `tagFormat
+Both configurations live in one file, `release.config.cjs`, selected by the
+environment variable `RELEASE_LINE` (`library` or `simtest-funnel-mcp`;
+anything else is an error). Implementation finding: semantic-release has no
+`--config` option, and a local `.releaserc*` is merged over a configuration
+given with `--extends`, so a second JSON file next to `.releaserc.json`
+cannot select the server line; `.releaserc.json` is therefore replaced.
+`RELEASE_OFFLINE=1` leaves out `@semantic-release/github` and sets
+`npmPublish: false` (dry runs and the local rehearsal: their only dry-run
+work is credential checks). The release scripts moved to
+`scripts/release/` (`python-version.sh`, `refresh-lockfiles.sh`,
+`pep440.sh`, `pin-library.sh`, `bootstrap-mcp-line.sh`, `preview.sh`,
+`dry-run.sh`).
+
+- Library configuration: same branches and plugin order as before, default
+  (angular) preset, `tagFormat "v${version}"`, path filter (exclude the
+  server set and `uv.lock`), `prepareCmd` without the server
+  (`python-version.sh simtest-funnel`), git assets without the server's
+  `pyproject.toml`. `successCmd` writes `.release-version` as before.
+- Server configuration: `branches: ["beta"]`, `tagFormat
   "mcp-v${version}"`, path filter (include the server set), preset
   `conventionalcommits` with `releaseRules [{breaking: true, release:
-  "minor"}]`, changelog file `python/simtest-funnel-mcp/CHANGELOG.md`,
-  `prepareCmd` = `scripts/release/pin-library.sh` (§5) + version into the
-  server's `pyproject.toml` + `release-refresh-lockfiles.sh`, git assets
-  (server `pyproject.toml`, server changelog, `uv.lock`), message
+  "minor"}]`, changelog file `python/simtest-funnel-mcp/CHANGELOG.md` with
+  its header kept on top (`changelogTitle`), `prepareCmd` =
+  `pin-library.sh` (§5) + `python-version.sh simtest-funnel-mcp` +
+  `refresh-lockfiles.sh`, git assets (server `pyproject.toml`, server
+  changelog, `uv.lock`), message
   `chore(release): simtest-funnel-mcp ${version} [skip ci]`,
   `@semantic-release/github` with `releaseNameTemplate
-  "simtest-funnel-mcp <%= nextRelease.version %>"`, no npm.
+  "simtest-funnel-mcp <%= nextRelease.version %>"`, no npm, `successCmd`
+  writes `.release-mcp-version`.
   On `main` semantic-release reports that it is not configured for the
-  branch and exits successfully.
-- `release.yml`: job `release-lib` (today's job, unchanged steps) → job
-  `release-mcp` (`needs: release-lib`, fresh checkout of the branch head,
-  gets `LIB_RELEASED_VERSION` from `release-lib`'s outputs). Separate jobs
+  branch and exits successfully (the workflow does not even start the job
+  there).
+- `release.yml`: job `release-lib` (today's job, unchanged steps apart
+  from the tooling install) → job `release-mcp` (`needs: release-lib`,
+  fresh checkout of the commit `release-lib` left, output `head`, so that
+  a later push is never released by this run's server step; semantic-release
+  handles the detached head and skips if the branch moved; gets
+  `LIB_RELEASED_VERSION` from `release-lib`'s outputs). Separate jobs
   so that a failure in the server step cannot stop the library's wheels
   (spec "PyPI upload gated on the pinned library"). A workflow-level
   `concurrency: release-${{ github.ref }}` (no cancel) serialises runs, so
   a push arriving between the two jobs is released by its own run.
 - The npm, crate and docs jobs depend on `release-lib` only. The docs
   site has no server content beyond links.
-- Pin all semantic-release packages to exact versions in the workflow
-  (today `npm install -g semantic-release …` takes the newest; E9 showed
-  the preset and writer must match).
+- Pin all semantic-release packages to exact versions: they are installed
+  with `npm ci --prefix scripts/release` from `scripts/release/package.json`
+  and its lockfile (transitive dependencies pinned too), which also lets
+  the local plugin import `commit-analyzer` and the notes generator.
+  Verified together (unit tests and rehearsal): semantic-release 25.0.9,
+  `@semantic-release/commit-analyzer` 13.0.1,
+  `@semantic-release/release-notes-generator` 14.1.1 (bundles
+  `conventional-changelog-writer` 8.4.0 and `-angular` 8.3.1),
+  `conventional-changelog-conventionalcommits` 9.3.1 (the 10.x line needs
+  writer 9 and failed in E9), `@semantic-release/changelog` 7.0.0,
+  `@semantic-release/git` 11.0.1, `@semantic-release/exec` 7.1.0,
+  `@semantic-release/github` 12.0.11, `@semantic-release/npm` 13.2.0.
+  semantic-release 26 (released 2026-11-16) is deliberately not used yet.
 
 Alternative: one job running both configurations back to back. Simpler,
 but a failing server prepare (e.g. the guard of §5) would fail the job
 after the library tag was pushed and skip the library's wheel builds.
 
-### 4. Library patches reach server users automatically (not yet confirmed by the owner)
+### 4. Library patches reach server users automatically (accepted)
 
 The pin is exact (owner decision), so a library release reaches `uvx
 simtest-funnel-mcp` users only through a new server release. The server
@@ -215,15 +262,18 @@ therefore part of the procedure in `MAINTAINER.md`.
 ### 5. Which library version is pinned, and the PyPI guard
 
 The pin is the `version` of `crates/simtest-funnel-python/pyproject.toml`
-at the server job's checkout: the library's own `prepareCmd` writes it, so
-it is the latest library release on that branch, including one made by
-`release-lib` in the same run. `scripts/release/pin-library.sh` writes
-`simtest-funnel==<V>` into the server's `pyproject.toml` and then checks
-availability: if V equals `LIB_RELEASED_VERSION` it passes (the upload
-order guarantees the library goes first); otherwise it requires
-`https://pypi.org/pypi/simtest-funnel/<PEP 440 V>/json` to answer 200 with
-files. A failure stops semantic-release in `prepare`, before the commit,
-tag and GitHub Release (spec "No server tag for an unavailable library").
+at the server job's checkout (already in PEP 440 form since 9cfd748): the
+library's own `prepareCmd` writes it, so it is the latest library release
+on that branch, including one made by `release-lib` in the same run.
+`scripts/release/pin-library.sh` first checks availability: if V equals
+`LIB_RELEASED_VERSION` (converted to PEP 440) it passes (the upload order
+guarantees the library goes first); otherwise it requires
+`https://pypi.org/pypi/simtest-funnel/<V>/json` to list files (the base URL
+can be pointed at a local stand-in, `SIMTEST_PYPI_JSON_URL`, for the
+rehearsal). Only then does it write `simtest-funnel==<V>`. A failure stops
+semantic-release in `prepare`, before the commit, tag and GitHub Release
+(spec "No server tag for an unavailable library"), and leaves the file
+unchanged.
 
 Alternative: run the server release only after `publish-pypi` of the
 library. It needs no guard for the same-run case, but delays every server
@@ -232,31 +282,41 @@ semantic-release skip the release (local branch behind remote).
 
 ### 6. Wheel workflow and upload
 
-`python-wheels.yml` takes `lib_ref` and `mcp_ref` (either may be empty;
-manual runs and pull requests build both from the selected ref). Library
-jobs (`sdist`, `build`, `smoke`) run when `lib_ref` is set; the server
-wheel/sdist build and a new `smoke-mcp` job (Linux x86-64, macOS arm64,
-Windows x64 rows) run when `mcp_ref` is set. `smoke-mcp` installs the
-server wheel plus the library: the fresh wheel artifact when the library
-released in the run, otherwise `simtest-funnel==<pin>` from PyPI, given as
-a first-party requirement (E2/E3: works with the pinned uv 0.11.25 even
-after library 1.0.0). The library `smoke` job no longer starts the server.
+`python-wheels.yml` takes `lib_ref`, `mcp_ref` (either may be empty) and
+`lib_from_run`; a `plan` job normalises them (manual runs: `ref` and
+`lines` = both / library / mcp; pull requests: both from the head).
+Library jobs (`sdist`, `build`, `smoke`) run when a library ref is set; the
+server jobs (`mcp-dist`, new `smoke-mcp` with Linux x86-64, macOS arm64,
+Windows x64 rows) when a server ref is set. `smoke-mcp` installs the
+server wheel plus the library: the run's wheel artifact when the library
+was built in the run (by the same call or, `lib_from_run`, by the release
+workflow's library call), otherwise `simtest-funnel==<pin>` from PyPI,
+given as a first-party requirement (E2/E3: works with the pinned uv 0.11.25
+even after library 1.0.0); `wheel_smoke.py --expect-library <pin>` checks
+the installed version. The library `smoke` job no longer starts the server.
+`release.yml` calls the workflow twice, `wheels-lib` and `wheels-mcp`
+(the latter after `wheels-lib` when both released), so a failing server
+build never marks the library's build as failed.
 
-`release.yml`: `publish-pypi-lib` (needs the library jobs) and
-`publish-pypi-mcp` (needs the server jobs and, when the library released,
+`release.yml`: `publish-pypi-lib` (needs `wheels-lib`) and
+`publish-pypi-mcp` (needs `wheels-mcp` and, when the library released,
 `publish-pypi-lib`), each with today's file-set check for its package,
-`twine check --strict` and `--skip-existing`. Recovery stays "re-run the
+`twine check --strict` and `--skip-existing`; the server's check also
+asserts that the wheel's metadata requires exactly the pin `release-mcp`
+wrote. Recovery stays "re-run the
 failed jobs" (everything builds from tags); a server version whose build
 cannot be fixed is simply absent from PyPI and the next server release
 supersedes it.
 
 ### 7. Lockfile guard
 
-`release-refresh-lockfiles.sh` is called by both `prepareCmd`s unchanged:
+`refresh-lockfiles.sh` (moved to `scripts/release/`) is called by both
+`prepareCmd`s with unchanged logic:
 in the library run `cargo update --workspace` and `uv lock` change the
 library entries; in the server run only the `simtest-funnel-mcp`
 `version =` line of `uv.lock` changes (the pin is not in `uv.lock`, see
-Context), and `Cargo.lock` stays as it is. The guard's rule (only
+Context, and a lagging pin does not disturb `uv lock`, E11), and
+`Cargo.lock` stays as it is. The rehearsal checks both per release commit. The guard's rule (only
 `version = "…"` lines may change) holds for both. The server run's git
 diff is taken against the library release commit when both released.
 
@@ -281,26 +341,41 @@ beta (accepted; the README badges point at the registries).
 
 ### 10. First split release on `beta` (migration)
 
-1. Owner confirms §1, §2, §4 (and the plugin's reading, §11).
-2. Commit A, type `ci(release)` (releases neither line): both
-   configurations, the path-filter plugin, `pin-library.sh`, workflow
-   changes, server `pyproject.toml` version `0.0.0` (the pin stays
-   `1.0.0-beta.21`), the server changelog header, `--version`, docs.
-3. Before pushing A: tag `mcp-v0.0.0` on A's parent (the current
-   `origin/beta` head) with the note `refs/notes/semantic-release-mcp-v0.0.0`
-   = `{"channels":[null]}`, pushed with the tag (E9: without the note the
-   tag is not found). This is the server line's base; nothing is
-   published for it.
-4. Dry run of the release workflow on `beta` (spec "Release dry run"):
-   expect library "no release" and server `0.1.0` pinning `1.0.0-beta.21`.
-5. Commit B, `feat(mcp): own 0.x version line` (the README section on
-   versions), pushed with A. The run releases server `0.1.0` (minor from
-   0.0.0) pinning `simtest-funnel==1.0.0-beta.21` (on PyPI, the guard
-   passes); no library release unless other library commits are pending.
+1. Owner confirmed §1, §2, §4 and §11 (done).
+2. Commit A, type `ci(release)` (releases neither line, under the new rules
+   and, being `ci`, also under the old ones): `release.config.cjs`, the
+   path-filter plugin, the release scripts and tooling lockfile, workflow
+   changes, server `pyproject.toml` version `0.0.0` (the pin stays at the
+   current library version, so A causes no pin patch), the server
+   changelog header, docs. It is based on the then-current `origin/beta`
+   with `git rebase -X theirs origin/beta` (the only conflicts are the
+   server's and `uv.lock`'s `simtest-funnel-mcp` version lines, where A's
+   `0.0.0` wins; the pin takes `origin/beta`'s value), checked with `uv lock
+   --check`.
+3. Bootstrap (changed from the plan, E10): tag `mcp-v0.0.0` on **commit A
+   itself**, not on A's parent (which is a library release commit carrying
+   `v1.0.0-beta.N`; notes are read per commit), with the note
+   `refs/notes/semantic-release-mcp-v0.0.0` = `{"channels":[null]}`
+   (`scripts/release/bootstrap-mcp-line.sh`, which refuses a commit that
+   carries another tag), and push the tag and the note before the branch
+   (the tag push uploads A without moving `beta`). Nothing is published
+   for 0.0.0.
+4. Rehearsal: `scripts/release/dry-run.sh --migration origin/beta
+   [--together]` replays A and B on `origin/beta` in a scratch clone and
+   expects no library release from A, server `0.1.0` pinning the current
+   library version from B, and no library release from B. (The workflow's
+   dry run can only show this after A is on `beta`; with A and B pushed
+   together the rehearsal is the check.)
+5. Commit B, `feat(mcp): ...` (the server README's "Versions" section and
+   `--version` showing the library version; it changes only
+   `python/simtest-funnel-mcp/`), pushed together with A. The run releases
+   server `0.1.0` (minor from 0.0.0) pinning the library version on `beta`
+   (on PyPI, the guard passes); no library release unless other library
+   commits are pending.
 6. Check from PyPI: `uvx --refresh simtest-funnel-mcp@0.1.0 --version`,
    `uv pip compile` of `simtest-funnel-mcp` → `0.1.0`.
-7. Owner yanks `1.0.0b12` … `1.0.0b21` (web UI, reason as in §1); check
-   that `uv pip compile --prerelease allow` now selects `0.1.0`.
+7. Owner yanks every `1.0.0bN` server release (web UI, reason as in §1);
+   check that `uv pip compile --prerelease allow` now selects `0.1.0`.
 8. `add-claude-skill` proceeds with its plugin pinned to the 0.x version.
 
 Rollback: revert A and B and yank `0.1.0` (otherwise plain `uvx` keeps
@@ -312,14 +387,15 @@ happened, undo those yanks in the web UI.
 The plugin pins the server's 0.x version, never the library's. Its
 `publish-plugin` job runs after `publish-pypi-mcp`, only when the server
 line released, and takes the version from `release-mcp`'s output (the
-same as `python/simtest-funnel-mcp/pyproject.toml` at tag `mcp-vX`).
+same as `python/simtest-funnel-mcp/pyproject.toml` at tag `mcp-vX`;
+`release-mcp` also outputs the `pin`).
 Plugin `version` = server version, as that design wants; the `--from
 'simtest-funnel-mcp==X'` form stays (E7 also showed `@X` works with PEP 440
 strings). Because the server releases only from `beta`, plugin pins on
 `main` arrive by merge. The MCP registry entry (its step C) uses the same
 0.x version for `version` and the PyPI package version, exactly (ranges are
-prohibited), and is never published for `1.0.0bN`. **Not yet confirmed by
-the owner**, together with §1.
+prohibited), and is never published for `1.0.0bN`. Accepted by the owner
+together with §1.
 
 ### 12. Documentation
 
@@ -337,8 +413,17 @@ the owner**, together with §1.
 ## Risks / Trade-offs
 
 - [The local path-filter plugin couples to semantic-release's plugin API]
-  → Exact versions pinned in the workflow; a unit test (node:test) and the
-  dry-run harness run in CI when release files change.
+  → Exact versions pinned by a lockfile; unit tests (node:test, also in
+  `make test`) and the rehearsal run in CI (`release-tooling.yml`) when
+  release files change.
+- [Two tags on one commit share one semantic-release note (E10)] → Only the
+  bootstrap could cause it; `bootstrap-mcp-line.sh` refuses a tagged commit.
+- [The release workflow itself (GitHub tokens, OIDC npm publishing, the
+  reusable-workflow wiring) cannot run before the first push] → The
+  rehearsal runs both semantic-release configurations for real against a
+  local remote (only the GitHub and npm plugins are left out), actionlint
+  checks the workflows, and every failure state has a re-run recovery
+  (`MAINTAINER.md`).
 - [A library commit with a non-releasing type that a server change relies
   on] → The server would pin an older library. `smoke-mcp` installs the
   pinned version, so a missing function fails the server build before
@@ -359,5 +444,5 @@ the owner**, together with §1.
   (needs uv ≥ 0.12), or pin only final library versions and offer the
   beta library some other way. Decided when 1.0.0 is near; it changes only
   the pin script's input, not this structure.
-- Whether `.github/copilot-instructions.md` mentions releases (checked in
-  task 6.4).
+- (Resolved) `.github/copilot-instructions.md` and `docs/` make no release
+  or version statements (task 6.4).

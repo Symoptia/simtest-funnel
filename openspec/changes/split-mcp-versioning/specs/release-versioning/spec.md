@@ -187,20 +187,39 @@ SHALL fail the release before anything is tagged.
 - **THEN** `uv.lock` differs only in the `simtest-funnel-mcp` version line
   and `Cargo.lock` is unchanged
 
+### Requirement: Server line bootstrap
+
+The server line SHALL start from a base tag `mcp-v0.0.0` with the
+semantic-release note `{"channels":[null]}`, created once by a maintainer
+before the first push of the split configuration, so that the first server
+release is `0.1.0`. A tag of one line SHALL NOT be placed on a commit that
+carries a tag of the other line.
+
+#### Scenario: Bootstrap on a library release commit
+- **WHEN** the maintainer runs the bootstrap script on a commit tagged
+  `v1.0.0-beta.22`
+- **THEN** the script refuses and creates no tag
+
+#### Scenario: First server release
+- **WHEN** `mcp-v0.0.0` and its note are on commit A
+  (`ci(release): ...`) and commit B (`feat(mcp): ...`) is pushed after it
+- **THEN** the run releases server `0.1.0` and no library version
+
 ### Requirement: Superseded server pre-releases yanked
 
-After the first server-line version is installable from PyPI, the
-`simtest-funnel-mcp` releases `1.0.0b12` to `1.0.0b21` SHALL be yanked
-(not deleted) with a reason naming the 0.x line. No later server release
-SHALL use a version number of the form `1.0.0bN`.
+After the first server-line version is installable from PyPI, every
+`simtest-funnel-mcp` release of the form `1.0.0bN` published before the
+split (`1.0.0b12` to `1.0.0b22` when the split was implemented) SHALL be
+yanked (not deleted) with a reason naming the 0.x line. No later server
+release SHALL use a version number of the form `1.0.0bN`.
 
 #### Scenario: Unpinned install after the yank
 - **WHEN** a user without any cached environment runs
   `uvx simtest-funnel-mcp`, or `uvx --prerelease allow simtest-funnel-mcp`
-- **THEN** the newest 0.x server is installed, not `1.0.0b21`
+- **THEN** the newest 0.x server is installed, not `1.0.0b22`
 
 #### Scenario: Exact pin to a yanked release
-- **WHEN** a user requests `simtest-funnel-mcp==1.0.0b21`
+- **WHEN** a user requests `simtest-funnel-mcp==1.0.0b22`
 - **THEN** the installer still installs it (with a yank warning)
 
 ### Requirement: Release dry run
@@ -209,6 +228,13 @@ The release workflow SHALL be runnable on demand in a dry-run mode that
 reports, for the selected branch, the next version of each line (or that
 none would be released) and the library version a server release would
 pin, without creating commits, tags, GitHub Releases or uploads.
+
+#### Scenario: Rehearsal without a remote
+- **WHEN** a maintainer runs `scripts/release/dry-run.sh`
+- **THEN** both lines are released for scenario commits against a local
+  copy of the repository, the predictions of the dry run are compared with
+  the outcomes, and nothing is pushed to the real repository or uploaded to
+  any registry
 
 #### Scenario: Dry run on beta
 - **WHEN** the maintainer starts the release workflow in dry-run mode on

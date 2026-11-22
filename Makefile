@@ -1,5 +1,5 @@
-.PHONY: browser-setup build build-sdk check-secrets clean demo demo-serve docs-js docs-python fmt fmt-js fmt-rust help lint lint-js lint-python lint-rust \
-        test test-docs test-js test-python test-rust
+.PHONY: browser-setup build build-sdk check-secrets clean demo demo-serve docs-js docs-python fmt fmt-js fmt-rust help lint lint-js lint-python \
+        lint-release lint-rust release-dry-run test test-docs test-js test-python test-release test-rust
 
 help:  ## Show this help message (all targets, alphabetical)
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | \
@@ -65,7 +65,7 @@ fmt-js:  ## Biome format write (JavaScript/TypeScript)
 fmt-rust:  ## cargo fmt --all
 	cargo fmt --all
 
-lint: lint-rust lint-js lint-python  ## Run all linters
+lint: lint-rust lint-js lint-python lint-release  ## Run all linters
 
 lint-js:  ## Biome check (JavaScript/TypeScript)
 	cd packages/sdk && pnpm lint
@@ -74,11 +74,17 @@ lint-js:  ## Biome check (JavaScript/TypeScript)
 lint-python:  ## mypy --strict (simtest-funnel-mcp package and its tests)
 	uv run mypy python/simtest-funnel-mcp/src python/simtest-funnel-mcp/tests
 
+# shellcheck from PATH, else the pinned PyPI build of it via uvx.
+SHELLCHECK ?= $(shell command -v shellcheck 2>/dev/null || echo "uvx --from shellcheck-py==0.11.0.1 shellcheck")
+
+lint-release:  ## shellcheck of the release scripts (scripts/release/*.sh)
+	$(SHELLCHECK) scripts/release/*.sh
+
 lint-rust:  ## Clippy + cargo fmt check
 	cargo clippy --workspace --all-targets --features simtest-funnel-core/json -- -D warnings
 	cargo fmt --all -- --check
 
-test: test-rust test-python test-js test-docs  ## Run all three language test suites
+test: test-rust test-python test-js test-docs test-release  ## Run all three language test suites (+ docs build, release tooling)
 
 test-js:  ## vitest (JavaScript/TypeScript): SDK, then the browser demo
 	cd packages/sdk && pnpm run build:wasm && pnpm test
@@ -90,6 +96,18 @@ test-python:  ## pytest tests/python/ + simtest-funnel-mcp tests
 
 test-docs:  ## cargo doc --no-deps (excludes FFI crates that trigger rustdoc ICE)
 	cargo doc --no-deps --workspace --exclude simtest-funnel-python
+
+# semantic-release and its plugins at the exact versions of the lockfile.
+RELEASE_TOOLS := scripts/release/node_modules/.package-lock.json
+$(RELEASE_TOOLS): scripts/release/package-lock.json
+	npm ci --prefix scripts/release --no-audit --no-fund
+	@touch $@
+
+test-release: $(RELEASE_TOOLS)  ## Release tooling: path-filter plugin, release scripts and config (node:test)
+	node --test 'scripts/release/*.test.mjs'
+
+release-dry-run: $(RELEASE_TOOLS)  ## Rehearse both release lines on a scratch clone (scripts/release/dry-run.sh; a few minutes)
+	bash scripts/release/dry-run.sh
 
 test-rust:  ## cargo test --workspace
 	cargo test --workspace --features simtest-funnel-core/json

@@ -5,6 +5,8 @@ wheels were installed, from a directory outside the source tree:
 
     python wheel_smoke.py          # simtest-funnel: import, one comparison
     python wheel_smoke.py --mcp    # also start the MCP server over stdio
+    python wheel_smoke.py --mcp --expect-library 1.0.0b22
+                                   # and check the installed library version
 
 Standard library only (plus the installed packages under test), so it runs
 unchanged on Linux, macOS and Windows. Used by
@@ -106,6 +108,15 @@ class StdioClient:
             sys.exit(f"server exited with code {code}")
 
 
+def check_library_version(expected: str) -> None:
+    from importlib.metadata import version
+
+    installed = version("simtest-funnel")
+    print(f"simtest-funnel {installed} installed (server pins {expected})")
+    if installed != expected:
+        sys.exit(f"installed simtest-funnel {installed}, but the server pins {expected}")
+
+
 def smoke_mcp() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -148,8 +159,15 @@ def smoke_mcp() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--mcp", action="store_true", help="also smoke-test the MCP server")
+    parser.add_argument(
+        "--expect-library",
+        metavar="VERSION",
+        help="fail unless the installed simtest-funnel has this (PEP 440) version",
+    )
     args = parser.parse_args()
     print(f"Python {sys.version.split()[0]} on {sys.platform}")
+    if args.expect_library:
+        check_library_version(args.expect_library)
     smoke_library()
     if args.mcp:
         smoke_mcp()
