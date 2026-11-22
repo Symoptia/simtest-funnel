@@ -234,4 +234,17 @@ def test_python_packages_report_pep_440_versions() -> None:
     parser = server._arg_parser()
     assert parser.format_help()  # --version prints the same string
     action = next(a for a in parser._actions if "--version" in a.option_strings)
-    assert action.version == f"%(prog)s {mcp_version}"  # type: ignore[attr-defined]
+    assert action.version == (  # type: ignore[attr-defined]
+        f"%(prog)s {mcp_version} (simtest-funnel {lib_version})"
+    )
+
+
+def test_version_option_names_server_and_library(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        server._arg_parser().parse_args(["--version"])
+    assert exit_info.value.code == 0
+    out = capsys.readouterr().out.strip()
+    assert out == (
+        f"simtest-funnel-mcp {importlib.metadata.version('simtest-funnel-mcp')}"
+        f" (simtest-funnel {importlib.metadata.version('simtest-funnel')})"
+    )

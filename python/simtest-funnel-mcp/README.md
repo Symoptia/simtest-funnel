@@ -28,6 +28,37 @@ some of the server's dependencies may not). On Windows ARM64 use an x64
 Python, which is what uv installs there by default: with a native ARM64
 Python the `cryptography` dependency of the MCP SDK has no prebuilt wheel.
 
+## Versions
+
+The server has its own version line, `0.x` (tags `mcp-v<version>`, its
+own [changelog](CHANGELOG.md)), separate from the `simtest-funnel`
+library, the Rust crate and the npm package, which share one version.
+Every server release pins exactly one library version
+(`simtest-funnel==<version>`, possibly a library pre-release such as
+`1.0.0b22`); a new library release is followed by a server patch release
+that moves the pin. While the line is in `0.x`, a breaking change to the
+tools raises the minor version (`0.3.x` → `0.4.0`).
+
+- `simtest-funnel-mcp --version` prints both versions, e.g.
+  `simtest-funnel-mcp 0.3.0 (simtest-funnel 1.0.0b22)`; the MCP
+  `serverInfo.version` is the server's version.
+- `uvx simtest-funnel-mcp` keeps using the environment it cached the
+  first time. To move to the newest release, run
+  `uvx simtest-funnel-mcp@latest` once (or `uvx --refresh
+  simtest-funnel-mcp`); to run one specific release,
+  `uvx simtest-funnel-mcp@0.3.0` or
+  `uvx --from 'simtest-funnel-mcp==0.3.0' simtest-funnel-mcp`.
+- Use **uv 0.12.0 or later** (`uv self update`). Once the library has a
+  final release, a server that pins a later library pre-release resolves
+  only with uv ≥ 0.12.0 (older uv refuses the pre-release pin); pip
+  installs it with any recent version.
+- Releases `1.0.0b12` … `1.0.0b22` of `simtest-funnel-mcp` belong to the
+  time when the server shared the library's version. They are superseded
+  by `0.1.0` and later and yanked on PyPI: installers skip them unless one
+  is requested exactly (`simtest-funnel-mcp==1.0.0b22`, with a warning).
+  Their changes are in the
+  [repository changelog](../../CHANGELOG.md).
+
 ## Tools
 
 ### `describe_signals(path, columns=None, max_columns=100, header_line=1)`

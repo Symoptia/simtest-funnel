@@ -1607,7 +1607,13 @@ def _arg_parser() -> argparse.ArgumentParser:
             f"the call's time_limit. Also ${FETCH_TIMEOUT_ENV}."
         ),
     )
-    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    # The server's own version line, plus the library it runs on (the
+    # release pins it exactly), so a bug report names both.
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__} (simtest-funnel {library_version()})",
+    )
     return parser
 
 

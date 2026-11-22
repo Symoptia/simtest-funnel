@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib.metadata
 import json
 import os
 import shutil
@@ -89,6 +90,8 @@ def test_stdio_end_to_end(demo_reference: Path, demo_test: Path, tmp_path: Path)
 
     out = _session(params, (demo_reference.parent, tmp_path), script)
     assert out["server"].name == "simtest-funnel"
+    # serverInfo.version is the server's own version line, not the library's.
+    assert out["server"].version == importlib.metadata.version("simtest-funnel-mcp")
     assert out["protocol"]
     assert "CSV" in out["instructions"]
     tools = {t.name: t for t in out["tools"].tools}
