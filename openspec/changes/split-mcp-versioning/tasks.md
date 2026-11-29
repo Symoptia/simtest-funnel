@@ -28,7 +28,7 @@
 
 - [x] 5.1 Tag `mcp-v0.0.0` on commit A (not on its parent, a library release commit: design §10 step 3, E10) with note `{"channels":[null]}` in `refs/notes/semantic-release-mcp-v0.0.0` using `scripts/release/bootstrap-mcp-line.sh`, and push both before the branch (maintainer); verify `git ls-remote origin 'refs/*mcp-v0.0.0*'` lists the tag and the note — script tested in the rehearsal (creates, is idempotent, refuses a tagged commit and moving the tag)
 - [x] 5.2 Push commit A (`ci(release): ...`) and commit B (`feat(mcp): ...`) in one push to `beta`; verify the run releases `mcp-v0.1.0` pinning the library version then on `beta` (1.0.0b22 at implementation time), no library release, a GitHub Release titled `simtest-funnel-mcp 0.1.0`, and `uvx --refresh simtest-funnel-mcp@0.1.0 --version` from PyPI prints `0.1.0` and that library version
-- [ ] 5.3 Owner yanks every `simtest-funnel-mcp` `1.0.0bN` release (`1.0.0b12`–`1.0.0b22` at implementation time) on PyPI with the reason of design §1, only after 5.2's check; verify `uv pip compile` of `simtest-funnel-mcp` with and without `--prerelease allow` selects `0.1.0` and the PyPI JSON lists those releases as yanked
+- [x] 5.3 Owner yanks every `simtest-funnel-mcp` `1.0.0bN` release (`1.0.0b12`–`1.0.0b22` at implementation time) on PyPI with the reason of design §1, only after 5.2's check; verify `uv pip compile` of `simtest-funnel-mcp` with and without `--prerelease allow` selects `0.1.0` and the PyPI JSON lists those releases as yanked
 - [ ] 5.4 Next library change on `beta`: verify the run releases the library pre-release and, in the same run, a server patch pinning it, uploaded after the library (job order in the run log)
 
 ## 6. Documentation
