@@ -9,6 +9,7 @@ tools, or who needs a server option. The server is the PyPI package
 
 - [Diagnose first](#diagnose-first)
 - [Prerequisite: uv](#prerequisite-uv)
+- [Claude Code plugin](#claude-code-plugin)
 - [Claude Code](#claude-code)
 - [Claude Desktop](#claude-desktop)
 - [Other MCP clients](#other-mcp-clients)
@@ -35,7 +36,28 @@ The registrations below start the server with `uvx`, part of
 first start. Install it once from its documentation; afterwards
 `uvx simtest-funnel-mcp --version` should print a version.
 
+## Claude Code plugin
+
+The plugin brings the server and this skill in one install. In a Claude
+Code session:
+
+```text
+/plugin marketplace add Symoptia/simtest-funnel#beta
+/plugin install simtest-funnel@symoptia
+```
+
+Then `/reload-plugins` or a new session, and `/mcp` lists
+`simtest-funnel`. The `#beta` is needed while the server's releases are
+made on the `beta` branch. The plugin starts one exact server version and
+has two optional settings, `allow_hosts` (network access, see
+[Reading URLs](#reading-urls)) and `output_dir` (see
+[Saving plot files](#saving-plot-files)), set under `/plugin`. New plugin
+versions arrive only when the user updates (`/plugin marketplace update
+symoptia`) or turns on auto-update for the marketplace under `/plugin`.
+
 ## Claude Code
+
+Without the plugin, register the server only:
 
 ```bash
 claude mcp add simtest-funnel -- uvx simtest-funnel-mcp
@@ -95,6 +117,9 @@ The same as an environment variable in a JSON configuration:
 }
 ```
 
+With the plugin, the user puts the host names (comma-separated) into the
+plugin's `allow_hosts` setting under `/plugin` and restarts the session.
+
 Recommend `--allow-host` over `--allow-network` (any public host): a URL
 chosen by a model can carry conversation data to whatever host it names.
 Downloading the file and passing its local path needs no option at all.
@@ -108,8 +133,8 @@ Downloading the file and passing its local path needs no option at all.
 claude mcp add simtest-funnel -- uvx simtest-funnel-mcp --output-dir /home/me/plots
 ```
 
-or `SIMTEST_FUNNEL_MCP_OUTPUT_DIR` in the `env` of a JSON configuration. The
-directory must exist. Without either, use the inline preview.
+or `SIMTEST_FUNNEL_MCP_OUTPUT_DIR` in the `env` of a JSON configuration (with
+the plugin: its `output_dir` setting). The directory must exist. Without either, use the inline preview.
 
 ## Platform notes
 

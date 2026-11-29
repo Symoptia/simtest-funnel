@@ -1,0 +1,27 @@
+{
+  "name": "simtest-funnel",
+  "version": "0.1.0",
+  "description": "Funnel (tolerance-tube) comparison of CSV signals: the simtest-funnel MCP server (describe, compare, plot) and a skill for choosing tolerances, reading violations and turning comparisons into pytest regression tests.",
+  "author": {
+    "name": "Symoptia contributors",
+    "url": "https://github.com/Symoptia"
+  },
+  "homepage": "https://github.com/Symoptia/simtest-funnel/tree/beta/plugins/simtest-funnel",
+  "repository": "https://github.com/Symoptia/simtest-funnel",
+  "license": "MIT",
+  "keywords": ["mcp", "csv", "time-series", "regression-testing", "simulation", "funnel", "tolerance"],
+  "userConfig": {
+    "allow_hosts": {
+      "type": "string",
+      "title": "Allowed URL hosts",
+      "description": "Comma-separated host names whose https URLs the server may read, for example previous-runs-api.open-meteo.com. Empty: network access off, local files only.",
+      "default": ""
+    },
+    "output_dir": {
+      "type": "directory",
+      "title": "Extra plot output directory",
+      "description": "A directory outside the project where plot files may be written. Empty: plots are written only inside the project (workspace roots) or shown inline.",
+      "default": ""
+    }
+  }
+}

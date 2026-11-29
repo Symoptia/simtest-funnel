@@ -8,7 +8,12 @@ Agent Skills format rules (frontmatter, size, links, table of contents).
 
 ``skills-ref validate`` (the agentskills.io reference validator) is not a
 dependency; its checks (portable frontmatter keys, name and description
-rules) are implemented below.
+rules) are implemented below (CI also runs the validator itself).
+
+The Claude Code plugin around the skill (``plugin.json``, ``.mcp.json``,
+the marketplace) is checked as well: its version, its exact server pin and
+the skill's ``metadata.version`` equal the server's version, which only
+``scripts/release/plugin-version.sh`` in the server release changes.
 """
 
 from __future__ import annotations
@@ -16,7 +21,10 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import os
 import re
+import shutil
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -434,7 +442,9 @@ def test_inline_names_exist(path: Path) -> None:
             option = code.split()[0]
             assert option in options | NON_SERVER_OPTIONS, f"{where} is not a server option"
         elif re.fullmatch(r"[a-z][a-z0-9]*(_[a-z0-9]+)+|[alr]tol[xy]", code):
-            assert code in known_fields(), f"{where} is not an argument or result field"
+            assert code in known_fields() | set(plugin_manifest()["userConfig"]), (
+                f"{where} is not an argument, result field or plugin setting"
+            )
         elif re.fullmatch(r"[A-Z]+(_[A-Z]+)+", code) and not code.startswith("SIMTEST_"):
             assert code in statuses, f"{where} is not a status name"
         elif code.startswith("{\"") and re.search(r"\"[alr]tol[xy]\"", code):
@@ -648,3 +658,178 @@ def test_eval_data_is_generated(case: Path, tmp_path: Path) -> None:
     prompt = (case / "prompt.md").read_text("utf-8").split("\n---\n", 1)[1]
     for name in re.findall(r"[\w/.-]+\.csv", re.sub(r"https://\S+", "", prompt)):
         assert (tmp_path / name).is_file(), f"{case.name}: {name} is not generated"
+
+
+# --------------------------------------------------------------------------
+# The Claude Code plugin and its marketplace
+# --------------------------------------------------------------------------
+
+PLUGIN_JSON = PLUGIN_DIR / ".claude-plugin" / "plugin.json"
+PLUGIN_MCP_JSON = PLUGIN_DIR / ".mcp.json"
+MARKETPLACE_JSON = REPO_ROOT / ".claude-plugin" / "marketplace.json"
+SERVER_PYPROJECT = REPO_ROOT / "python" / "simtest-funnel-mcp" / "pyproject.toml"
+PLUGIN_VERSION_SH = REPO_ROOT / "scripts" / "release" / "plugin-version.sh"
+#: A release version in PEP 440 form, as scripts/release/pep440.sh writes it.
+PEP440_RELEASE = re.compile(r"\d+\.\d+\.\d+((a|b|rc)\d+)?")
+USER_CONFIG_REF = re.compile(r"\$\{user_config\.([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def plugin_manifest(root: Path = REPO_ROOT) -> dict[str, Any]:
+    data: dict[str, Any] = json.loads(
+        (root / PLUGIN_JSON.relative_to(REPO_ROOT)).read_text("utf-8")
+    )
+    return data
+
+
+def plugin_server(root: Path = REPO_ROOT) -> dict[str, Any]:
+    data = json.loads((root / PLUGIN_MCP_JSON.relative_to(REPO_ROOT)).read_text("utf-8"))
+    servers: dict[str, Any] = data["mcpServers"]
+    assert list(servers) == ["simtest-funnel"], "exactly one server, simtest-funnel"
+    entry: dict[str, Any] = servers["simtest-funnel"]
+    return entry
+
+
+def plugin_versions(root: Path = REPO_ROOT) -> dict[str, str]:
+    """Every place that carries the server version, by file."""
+    pyproject = (root / SERVER_PYPROJECT.relative_to(REPO_ROOT)).read_text("utf-8")
+    server_version = re.search(r'^version = "([^"]*)"', pyproject, re.M)
+    assert server_version
+    args = plugin_server(root)["args"]
+    assert args[0] == "--from" and args[2:] == ["simtest-funnel-mcp"], args
+    pin = re.fullmatch(r"simtest-funnel-mcp==(\S+)", args[1])
+    assert pin, f"not an exact pin: {args[1]}"
+    meta, _ = parse_frontmatter((root / SKILL_MD.relative_to(REPO_ROOT)).read_text("utf-8"))
+    return {
+        "pyproject.toml": server_version.group(1),
+        "plugin.json": plugin_manifest(root)["version"],
+        ".mcp.json": pin.group(1),
+        "SKILL.md metadata.version": meta["metadata"]["version"],
+    }
+
+
+def test_plugin_manifest() -> None:
+    manifest = plugin_manifest()
+    assert manifest["name"] == "simtest-funnel" == PLUGIN_DIR.name
+    assert not RESERVED.search(manifest["name"])
+    for key in ("version", "description", "author", "license", "repository"):
+        assert manifest.get(key), f"plugin.json lacks {key}"
+    assert manifest["license"] == "MIT"
+    assert manifest["repository"] == "https://github.com/Symoptia/simtest-funnel"
+    # Both settings optional, empty by default (= network off, no output
+    # directory), so a client that does not prompt still starts the server.
+    config = manifest["userConfig"]
+    assert set(config) == {"allow_hosts", "output_dir"}
+    assert config["allow_hosts"]["type"] == "string"
+    assert config["output_dir"]["type"] == "directory"
+    for option in config.values():
+        assert option["default"] == "" and not option.get("required")
+        assert option["title"] and option["description"]
+
+
+def test_plugin_versions_agree_with_the_server() -> None:
+    versions = plugin_versions()
+    assert len(set(versions.values())) == 1, f"versions differ: {versions}"
+    assert PEP440_RELEASE.fullmatch(versions["plugin.json"]), versions
+
+
+def test_plugin_server_command() -> None:
+    entry = plugin_server()
+    # uvx from PyPI at one exact version: no range, no @latest, no
+    # pre-release flag, no network access unless a host is configured.
+    assert entry["command"] == "uvx"
+    assert len(entry["args"]) == 3, entry["args"]
+    assert not any(a.startswith("--allow") or a.startswith("--pre") for a in entry["args"])
+    declared = set(plugin_manifest()["userConfig"])
+    env = entry["env"]
+    assert set(env) <= known_env()
+    assert env == {
+        server.ALLOW_HOSTS_ENV: "${user_config.allow_hosts}",
+        server.OUTPUT_DIR_ENV: "${user_config.output_dir}",
+    }
+    for value in env.values():
+        assert set(USER_CONFIG_REF.findall(value)) <= declared
+
+
+def test_plugin_defaults_start_the_server_without_network_or_output_dir() -> None:
+    """The environment Claude Code passes when both settings keep their
+    defaults (``${user_config.KEY}`` replaced by the default)."""
+    defaults = {k: v["default"] for k, v in plugin_manifest()["userConfig"].items()}
+    env = {
+        name: USER_CONFIG_REF.sub(lambda m: str(defaults[m.group(1)]), value)
+        for name, value in plugin_server()["env"].items()
+    }
+    config = server.parse_network_config(False, [], None, None, env)
+    assert not config.allow_network and config.allow_hosts == ()
+    assert "only if the server is started with --allow-network" in server.instructions(config)
+    assert server.parse_output_dirs([], env[server.OUTPUT_DIR_ENV]) == []
+    hosts = server.parse_network_config(
+        False, [], None, None, {server.ALLOW_HOSTS_ENV: "previous-runs-api.open-meteo.com"}
+    )
+    assert hosts.allow_network and hosts.allow_hosts == ("previous-runs-api.open-meteo.com",)
+
+
+def test_plugin_contents_are_portable() -> None:
+    assert not (PLUGIN_DIR / "bin").exists(), "claude.ai and Cowork refuse a top-level bin/"
+    for path in PLUGIN_DIR.rglob("*"):
+        if path.is_symlink():
+            assert path.resolve().is_relative_to(PLUGIN_DIR.resolve()), f"{path} leaves the plugin"
+    assert not list(PLUGIN_DIR.rglob(SAMPLE_NAME)), "no copy of the Open-Meteo sample"
+    assert not list(PLUGIN_DIR.rglob("*.csv"))
+
+
+def test_marketplace_lists_the_plugin() -> None:
+    market = json.loads(MARKETPLACE_JSON.read_text("utf-8"))
+    assert market["name"] == "symoptia"
+    assert market["owner"]["name"] and market["description"]
+    entries = market["plugins"]
+    assert [e["name"] for e in entries] == ["simtest-funnel"]
+    entry = entries[0]
+    assert entry["source"] == "./plugins/simtest-funnel"
+    # plugin.json is the only manifest: no version (the validator warns on a
+    # second one) and no component fields.
+    assert not {"version", "commands", "agents", "skills", "hooks", "mcpServers"} & set(entry)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_plugin_version_script(tmp_path: Path) -> None:
+    """scripts/release/plugin-version.sh (run by the server release) keeps
+    the plugin in step with the server version, and the check above notices
+    when a version differs."""
+    files = [
+        PLUGIN_JSON, PLUGIN_MCP_JSON, SKILL_MD, SERVER_PYPROJECT, PLUGIN_VERSION_SH,
+        PLUGIN_VERSION_SH.parent / "pep440.sh",
+    ]
+    for f in files:
+        target = tmp_path / f.relative_to(REPO_ROOT)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, target)
+    pyproject = tmp_path / SERVER_PYPROJECT.relative_to(REPO_ROOT)
+    pyproject.write_text(
+        re.sub(r'^version = "[^"]*"', 'version = "9.8.7"', pyproject.read_text("utf-8"), count=1, flags=re.M),
+        "utf-8",
+    )
+    assert len(set(plugin_versions(tmp_path).values())) == 2, "a differing version is noticed"
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        script = tmp_path / PLUGIN_VERSION_SH.relative_to(REPO_ROOT)
+        return subprocess.run(
+            ["bash", str(script), *args], capture_output=True, text=True, timeout=60,
+            check=False, env={**os.environ},
+        )
+
+    proc = run()
+    assert proc.returncode == 0, proc.stderr
+    assert set(plugin_versions(tmp_path).values()) == {"9.8.7"}
+    snapshot = {f: (tmp_path / f.relative_to(REPO_ROOT)).read_bytes() for f in files}
+    assert run().returncode == 0
+    assert snapshot == {f: (tmp_path / f.relative_to(REPO_ROOT)).read_bytes() for f in files}
+    assert run("1.0").returncode != 0, "a non-PEP 440 version is refused"
+    # Only the version lines changed: the rest of each file is as in the
+    # repository.
+    for f in (PLUGIN_JSON, PLUGIN_MCP_JSON, SKILL_MD):
+        current = versions_neutral((tmp_path / f.relative_to(REPO_ROOT)).read_text("utf-8"))
+        assert current == versions_neutral(f.read_text("utf-8")), f.name
+
+
+def versions_neutral(text: str) -> str:
+    return re.sub(r"\d+\.\d+\.\d+((a|b|rc)\d+)?", "V", text)
