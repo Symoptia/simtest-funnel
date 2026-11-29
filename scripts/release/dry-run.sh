@@ -307,6 +307,32 @@ scenario() {
   log "  -> library ${lib_v:-none}, server ${mcp_v:-none}: $result"
 }
 
+# Release what the starting commit has not released yet, unchecked. The
+# rehearsal can start on a commit whose own release run is still going (a
+# push to beta starts this workflow and the release together); without this
+# the first scenario would also release those commits and miss its expected
+# version.
+settle() {
+  local v="" rc=0
+  log "settle: release what the starting commit has pending"
+  # A commit only beta points at: the server step runs detached and takes
+  # its branch name from the remote branches at that commit.
+  g commit -q --allow-empty -m "ci(release): rehearsal start"
+  g push -q origin HEAD:beta
+  rm -f "$work/.release-version"
+  sr "$work" library >"$logs/settle.library.log" 2>&1 || { cat "$logs/settle.library.log" >&2; die "settle: library release failed"; }
+  [ -f "$work/.release-version" ] && v=$(cat "$work/.release-version")
+  if [ -n "$v" ]; then publish_lib "$v"; fi
+  mcp_checkout "$(g rev-parse HEAD)"
+  rm -f "$mcpwork/.release-mcp-version"
+  sr "$mcpwork" simtest-funnel-mcp LIB_RELEASED_VERSION="$v" >"$logs/settle.mcp.log" 2>&1 || rc=$?
+  [ "$rc" = 0 ] || { cat "$logs/settle.mcp.log" >&2; die "settle: server release failed"; }
+  g fetch -q origin '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' '+refs/notes/*:refs/notes/*'
+  g reset -q --hard origin/beta
+  g clean -fdq
+  log "  -> library ${v:-none}, server $(last_mcp)"
+}
+
 touch_line() { # <file> <text>: append a line (creating the file)
   mkdir -p "$(dirname "$work/$1")"
   printf '%s\n' "$2" >>"$work/$1"
@@ -435,6 +461,7 @@ else
     bootstrap scripts/release/bootstrap-mcp-line.sh HEAD
     g push -q origin HEAD:beta
   fi
+  settle
 fi
 
 # --------------------------------------------------------------------------
