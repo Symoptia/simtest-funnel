@@ -4,7 +4,7 @@ description: Decides whether a simulated, measured or forecast signal is close e
 license: MIT
 compatibility: Requires the simtest-funnel MCP server (uvx simtest-funnel-mcp) with its describe_signals, compare_signals and plot_signals tools.
 metadata:
-  version: "0.1.0"
+  version: "0.2.0"
   repository: https://github.com/Symoptia/simtest-funnel
 ---
 

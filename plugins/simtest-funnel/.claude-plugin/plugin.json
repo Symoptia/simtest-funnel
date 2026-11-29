@@ -1,6 +1,6 @@
 {
   "name": "simtest-funnel",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Funnel (tolerance-tube) comparison of CSV signals: the simtest-funnel MCP server (describe, compare, plot) and a skill for choosing tolerances, reading violations and turning comparisons into pytest regression tests.",
   "author": {
     "name": "Symoptia contributors",
