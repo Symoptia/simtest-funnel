@@ -73,44 +73,52 @@ server SHALL start with no configured output directory.
 
 ### Requirement: Marketplace in this repository
 
-The repository root SHALL contain a plugin marketplace that lists the
-plugin by a relative path. Users SHALL be able to add the marketplace from
-the GitHub repository and install the plugin by its entry name.
+The repository root SHALL contain a plugin marketplace named `symoptia`
+that lists the plugin by a relative path. Users SHALL be able to add the
+marketplace from the GitHub repository and install the plugin by its entry
+name.
 
 #### Scenario: Add and install
-- **WHEN** a user runs `/plugin marketplace add Symoptia/simtest-funnel` and
-  installs `simtest-funnel` from that marketplace
-- **THEN** the plugin is installed at the version recorded on the default
-  branch
+- **WHEN** a user runs `/plugin marketplace add Symoptia/simtest-funnel#beta`
+  and installs `simtest-funnel@symoptia`
+- **THEN** the plugin is installed at the version recorded on `beta`
 
-### Requirement: Stable and pre-release channels
+### Requirement: Release channel on beta
 
-The marketplace on the `main` branch SHALL offer the latest stable release.
-On the `beta` branch it SHALL offer the latest pre-release. A user selects
-the channel with the branch reference when adding the marketplace.
+Every server release is made on `beta`, so the plugin on `beta` SHALL pin
+the latest server release. Until a stable release exists on `main`, the
+documentation SHALL tell users to add the marketplace with the `#beta`
+reference. Both branches SHALL carry the same marketplace name.
 
 #### Scenario: Beta channel
 - **WHEN** a user adds the marketplace with the reference `#beta`
-- **THEN** the installed plugin pins the latest pre-release server version
-  published from `beta`
+- **THEN** the installed plugin pins the latest `simtest-funnel-mcp`
+  release
 
 ### Requirement: Plugin version follows the server release
 
-The plugin version and its pinned server version SHALL change only at a
-release. They SHALL change only after every distribution of that release
-has been uploaded to PyPI and the pinned version has been installed from
-PyPI and has started. A release that fails before that point SHALL leave
-the plugin unchanged.
+The plugin version, its pinned server version and the skill's
+`metadata.version` SHALL equal the server's version in its
+`pyproject.toml`. They SHALL change only in the server line's release
+commit, the commit its `mcp-v` tag points to, and that commit SHALL NOT
+start another release. CI SHALL fail when they differ. After the PyPI
+upload, the release workflow SHALL fail unless the pinned version starts
+from PyPI.
+
+#### Scenario: Server release
+- **WHEN** the server line releases version V
+- **THEN** the commit tagged `mcp-vV` sets the plugin version, the pin and
+  the skill's `metadata.version` to V, and no further release follows from
+  that commit
+
+#### Scenario: Library-only release
+- **WHEN** a push releases only the library line
+- **THEN** the plugin files are unchanged
 
 #### Scenario: Upload fails
-- **WHEN** a release's PyPI upload or smoke test fails
-- **THEN** the plugin on that branch still pins the previous release
-
-#### Scenario: Successful release
-- **WHEN** a release has been published to PyPI and its server started
-  with `uvx` at that version
-- **THEN** a commit on the release branch sets the plugin version and pin
-  to that release
+- **WHEN** the server's PyPI upload or the start check after it fails
+- **THEN** the release workflow fails, and a re-run of the failed jobs or
+  the next server release makes the pinned version installable
 
 ### Requirement: Plugin contents are portable
 

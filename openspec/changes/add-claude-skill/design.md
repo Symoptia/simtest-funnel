@@ -21,18 +21,26 @@ required behaviour. State before this change:
   holds the OpenSpec skills (managed by OpenSpec, `.openspec-target`
   marker), and `.claude/skills` holds symlinks to them. This change does not
   touch either directory.
-- Releases: semantic-release on pushes to `beta` (pre-release) and `main`.
-  `prepareCmd` writes the version into `Cargo.toml` and the three
-  `pyproject.toml` files and pins `simtest-funnel==<version>` in the server.
-  The release commit is `chore(release): X [skip ci]`. After the tag,
-  `python-wheels.yml` builds and smoke-tests every distribution and
-  `publish-pypi` uploads them with `twine` (API token). PyPI therefore lags
-  the tag by the length of the wheel matrix, and a failed build leaves a tag
-  with no PyPI files.
-- `simtest-funnel-mcp` exists on PyPI only as pre-releases `1.0.0bN`. Owner
-  decisions: matplotlib stays a default dependency (no extra, all three
-  tools always present). Still open: a separate 0.x version line for the
-  server.
+- Releases (change `split-mcp-versioning`, implemented; MAINTAINER.md
+  "Release lines"): two version lines, both by semantic-release on pushes,
+  configured in `release.config.cjs` and selected by `RELEASE_LINE`. The
+  library line (`v<version>`, `1.0.0-beta.N` on `beta`) and the server line
+  `simtest-funnel-mcp` (own `0.x`, tags `mcp-v<version>`, final versions
+  from `beta` only, release commit `chore(release): simtest-funnel-mcp V
+  [skip ci]`, git assets: the server's `pyproject.toml`, its `CHANGELOG.md`
+  and `uv.lock`). A commit counts for the server line when it changes a file
+  below `python/simtest-funnel-mcp/` or `plugins/simtest-funnel/`
+  (`scripts/release/path-filter.mjs`), whatever its scope. `release.yml`
+  runs `release-lib` → `release-mcp` → `wheels-lib` / `wheels-mcp` →
+  `publish-pypi-lib` → `publish-pypi-mcp`. PyPI therefore lags the server
+  tag by the wheel and smoke jobs, and a failed build leaves a tag with no
+  PyPI files. `release-tooling.yml` runs the node unit tests and the
+  end-to-end rehearsal `scripts/release/dry-run.sh`, which asserts exactly
+  which files a server release commit touches.
+- `simtest-funnel-mcp 0.1.0` is on PyPI and pins `simtest-funnel==1.0.0b22`;
+  `uvx simtest-funnel-mcp@0.1.0 --version` works. Owner decision:
+  matplotlib stays a default dependency (no extra, all three tools always
+  present).
 
 ### Documentation read on 2026-11-22
 
@@ -72,13 +80,45 @@ required behaviour. State before this change:
 - The later client steps (§8) are not specified here. Each gets its own
   change.
 
+### Documentation re-read on 2026-11-29 (plugin wrapper)
+
+| URL | What it established |
+| --- | --- |
+| https://code.claude.com/docs/en/plugins-reference (manifest reference) | Only `name` is required; `version` pins users until it changes; `author.name` required when `author` is set. `userConfig` options are strict objects with required `type`, `title`, `description` and optional `default`, `required`, `sensitive`, `options`, `multiple`, `min`/`max`; an unknown key is an error. `${user_config.KEY}` is substituted in MCP `command`/`args`/`env`; validate fails on a reference to an undeclared option. Unknown top-level fields are warnings, so `--strict` fails on them. `network` needs v2.1.328+ and `engines` breaks older clients: both left out. A top-level `bin/` is refused by claude.ai and Cowork. |
+| https://code.claude.com/docs/en/plugin-marketplaces, …/plugins/marketplace-reference.md, …/plugins/host-marketplace.md | `marketplace.json` requires `name`, `owner.name`, `plugins[{name, source}]`; `validate` warns without `description` and when an entry repeats a `version` that `plugin.json` also sets (so the entry has none). Relative sources start with `./`. Reserved names do not include `symoptia`. `owner/repo#ref` pins a branch. Auto-update is off for third-party marketplaces; users turn it on under `/plugin` > Marketplaces, or run `/plugin marketplace update <name>` / `claude plugin update <plugin>@<name>`. A marketplace added from a local path loads the plugin in place (not pinned by `version`). |
+
+Checked locally with Claude Code 2.1.325 and a scratch `CLAUDE_CONFIG_DIR`:
+`claude plugin validate --strict` passes on the plugin and on the
+repository root (an advisory "no icon" note of the plugin-directory checks
+does not change the result); `claude plugin marketplace add <checkout>` and
+`claude plugin install simtest-funnel@symoptia` list the skill and the
+server (`claude plugin details`); `claude mcp list` connects the server with
+both settings unset; an environment dump showed that unset settings arrive
+as empty strings and saved settings arrive verbatim. `validate` needs no
+login (it ran with an empty configuration directory).
+
 ## Decisions
 
-Items marked **(not yet confirmed by the owner)** are design choices with
-a recommendation. The tasks follow the recommendation, and changing one
-changes only the named tasks.
+The choices that were open on 2026-11-22 are settled (see "Owner
+decisions" below). Where the owner did not decide explicitly, the design's
+recommendation was taken; those items say **(recommendation taken)**.
 
-### 1. One skill, named `funnel-signal-comparison` (not yet confirmed by the owner)
+### 0. Owner decisions (recorded 2026-11-29)
+
+- PyPI + `uvx simtest-funnel-mcp` is the only distribution of the server.
+  The plugin pins one exact server version, read from
+  `python/simtest-funnel-mcp/pyproject.toml` (now `0.1.0`).
+- Plugin version = server version.
+- The marketplace lives in this repository
+  (`.claude-plugin/marketplace.json`).
+- Server final versions come from `beta` only for now, and `main` has only
+  the initial commit. The marketplace is therefore used from `beta` until a
+  1.0.0 is released from `main`; the documentation says so.
+- The Claude Desktop extension (`.mcpb`), the claude.ai skill ZIP and the
+  MCP registry entry are later, separate changes (§8).
+- Impact on existing beta users is not weighed.
+
+### 1. One skill, named `funnel-signal-comparison` (recommendation taken)
 
 One skill, because the workflow is one flow (describe → tolerances →
 compare → conclude → plot or CI). Several skills would compete for the
@@ -103,8 +143,9 @@ listing truncates):
 
 Frontmatter: `name`, `description`, `license: MIT`, `compatibility`
 ("Requires the simtest-funnel MCP server (uvx simtest-funnel-mcp)") and
-`metadata` (`version`, `repository`; `version` is added with the release
-coupling of §6, so that it cannot lag the release). The description is
+`metadata` (`version`, `repository`). `metadata.version` is the server
+version and is written by the release step of §6 together with the plugin
+version, so it cannot lag the release. The description is
 written without `: ` so that it stays a plain YAML scalar. Claude-Code-only keys (`when_to_use`,
 `allowed-tools`, `paths`) are not used, so the same folder uploads to
 claude.ai.
@@ -168,7 +209,7 @@ In this repository, so they are versioned, reviewed and released with the
 server they describe:
 
 ```text
-.claude-plugin/marketplace.json          # marketplace "symoptia" (name: not yet confirmed)
+.claude-plugin/marketplace.json          # marketplace "symoptia" 
 plugins/simtest-funnel/
 ├── .claude-plugin/plugin.json           # name, version, description, author, license, repository, userConfig
 ├── .mcp.json                            # the one server entry (§5)
@@ -179,7 +220,7 @@ plugins/simtest-funnel/
 └── evals/                               # scenario suite (§7), small text files only
 ```
 
-A marketplace in this repository (**not yet confirmed by the owner**) is
+A marketplace in this repository (**owner decision**) is
 preferred over a separate `Symoptia/claude-plugins` repository. The pin
 and the server change in the same repository and pipeline, `beta` and
 `main` already are the two channels, and users add a name they already
@@ -188,24 +229,39 @@ plugin. It can then list this plugin with a `git-subdir` source without
 breaking existing installs (the `renames` map is not needed because the
 plugin name stays).
 
-Marketplace `name`: **not yet confirmed**, with `symoptia` recommended
-(install id `simtest-funnel@symoptia`). It must be unlikely to collide,
-because a user cannot register two marketplaces with the same name.
+Marketplace `name`: `symoptia` (**recommendation taken**; install id
+`simtest-funnel@symoptia`). It must be unlikely to collide, because a user
+cannot register two marketplaces with the same name, and it is not a
+reserved name. The entry carries no `version` (the validator warns when it
+repeats the manifest's) and no component fields, so `plugin.json` is the
+only manifest.
+
+`.claude-plugin/` belongs to the server line (added to the server line's
+paths in `release.config.cjs`): a fix to the marketplace file releases the
+plugin, never the library.
 
 Inside this repository the skill is not also added to `.claude/skills` in
 this change. Developers here use the server through `.mcp.json` and can
 load the plugin with `claude --plugin-dir plugins/simtest-funnel`. A
 second copy would trigger twice for anyone who also installs the plugin.
 
-### 4. Release channels by branch
+### 4. Release channel: `beta` for now
 
-Users add `Symoptia/simtest-funnel` (default branch `main`: stable) or
-`Symoptia/simtest-funnel#beta` (pre-releases). Both branches carry the same
-marketplace name. A user registers one channel at a time, and switching
-means removing one and adding the other. The docs suggest two differently
-named marketplaces for parallel channels. That would put different
+The server line releases final versions from `beta` only, and `main` holds
+only the initial commit. The plugin version and pin change in the server
+line's release commits (§6), so only `beta` carries a released plugin.
+Users add `Symoptia/simtest-funnel#beta` (**owner decision**), and the
+documentation says that this is the channel until a stable release exists
+on `main`. Once `beta` is merged into `main` for a stable library release,
+`main` carries the plugin pinned to the server release that was current at
+the merge (a final version, installable from PyPI), and the plain
+`Symoptia/simtest-funnel` becomes usable as the slower channel.
+
+Both branches carry the same marketplace name (**recommendation taken**).
+A user registers one channel at a time and switches by removing one and
+adding the other. Two differently named marketplaces would put different
 `marketplace.json` contents on `beta` and `main`, and every `beta` → `main`
-merge would then conflict. **Not yet confirmed by the owner.**
+merge would then conflict.
 
 ### 5. Server command and settings
 
@@ -226,62 +282,89 @@ merge would then conflict. **Not yet confirmed by the owner.**
 
 - **Exact pin** (`==`, not a range). uvx keeps using a cached environment
   that still satisfies a loose requirement, and uv's pre-release ordering
-  would otherwise decide between `1.0.0bN` and a future stable `0.x`. An
-  exact version decides both. A plugin update changes the pin, and uvx
-  then installs that version. `--from 'pkg==V'` is used instead of
-  `pkg@V`, because `@` is documented only for plain versions and has not
-  been checked with PEP 440 pre-release strings. **Dependency**: which
-  version is pinned (library-aligned `1.0.0bN`, or the server's own `0.x`)
-  and where the release step reads it from are decided by the pending
-  server-versioning change. The plugin design works for either. If that
-  change also yanks the `1.0.0bN` pre-releases, unpinned manual
-  registrations (`uvx simtest-funnel-mcp`) stop selecting them as well.
-  That is a decision for the versioning change.
+  would otherwise decide between the old `1.0.0bN` pre-releases and the
+  `0.x` final versions. An exact version decides both. A plugin update
+  changes the pin, and uvx then installs that version. `--from 'pkg==V'`
+  is kept instead of `pkg@V` (both work for the final `0.x` versions; the
+  `==` form is the one PEP 440 defines). **Pinned version**: the server
+  line's version, `version` in `python/simtest-funnel-mcp/pyproject.toml`
+  (now `0.1.0`; `UV_CACHE_DIR=<fresh> uvx --from 'simtest-funnel-mcp==0.1.0'
+  simtest-funnel-mcp --version` printed `simtest-funnel-mcp 0.1.0
+  (simtest-funnel 1.0.0b22)` on 2026-11-29).
 - **Network off, allow-list setting**. `allow_hosts` (string, default
   `""`) feeds `SIMTEST_FUNNEL_MCP_ALLOW_HOSTS`. The server ignores empty
   entries, so an empty setting means network access off. A non-empty one
   enables URLs for exactly those hosts (the README's recommended mode).
   There is no setting for `--allow-network` (any host), and users who want
-  it register the server themselves. **Not yet confirmed by the owner.**
+  it register the server themselves. **Recommendation taken.**
 - **Output directory setting**. `output_dir` (type `directory`, default
   `""`) feeds `SIMTEST_FUNNEL_MCP_OUTPUT_DIR`. Empty means none. Claude Code
   declares the project as a root, so plots work without it. The setting is
   for writing outside the project.
 - Both settings have defaults, so Cowork (which does not prompt) still
-  starts the server. **Not confirmed**: that the docs' "no default"
-  wording treats `""` as a default. The first manual Cowork check covers
-  it (task 7.3).
+  starts the server. In Claude Code an unset setting arrives as an empty
+  string (checked 2026-11-29). **Not confirmed** for Cowork: that the docs'
+  "no default" wording treats `""` as a default. The first manual Cowork
+  check covers it (task 7.3).
 - Prerequisite: `uv` on `PATH`. A plugin cannot install it. The README and
   `references/setup.md` say so, and the skill's "tools missing" path
   covers a server that fails to start.
 
 ### 6. Release coupling
 
-The plugin's `version` equals the pinned server version (one number for
-users to report). The update happens **after** PyPI, not in semantic-release's
-`prepareCmd`. Otherwise the release commit would point users at a version
-whose wheels are still building or failed (the tag exists before
-`python-wheels` runs).
+The plugin's `version` equals the pinned server version, which equals the
+server's release version (one number for users to report). The plugin is
+part of the server line: its files are below `plugins/simtest-funnel/`, so
+a `feat(skill)` / `fix(skill)` commit releases the server line, and the
+server line's release commit carries the plugin.
 
-New job `publish-plugin` in `release.yml`, `needs: publish-pypi`:
+**Where the bump happens.** In the server line's `prepare` step
+(`release.config.cjs`): after `python-version.sh` has written the version
+into `python/simtest-funnel-mcp/pyproject.toml`,
+`scripts/release/plugin-version.sh` (no argument) reads it from there and
+writes it into `plugins/simtest-funnel/.claude-plugin/plugin.json`
+(`version`), the pin in `plugins/simtest-funnel/.mcp.json` and the skill's
+`metadata.version`. The three files are added to the line's
+`@semantic-release/git` assets, so they land in the one release commit
+`chore(release): simtest-funnel-mcp V [skip ci]` that the tag `mcp-vV`
+points to. The script refuses a version that is not PEP 440, checks that
+each file changed exactly where expected and that the JSON still parses,
+and is a no-op when run twice.
 
-1. Wait until PyPI serves the version (retry `uvx --refresh --from
-   simtest-funnel-mcp==V simtest-funnel-mcp --version` for a few minutes,
-   which also proves that it installs and starts from PyPI).
-2. Check out the release branch at its head, write `version` into
-   `plugin.json` and the pin into `.mcp.json` (one small script, also used
-   by the consistency test), run `claude plugin validate --strict` on both
-   directories, and commit `chore(plugin): simtest-funnel V [skip ci]`
-   with `GH_TOKEN`.
-3. If the branch moved meanwhile, rebase and retry once, then fail loudly
-   (the plugin stays at the previous release, which is safe).
+Why not a follow-up commit after PyPI (the 2026-11-22 plan, job
+`publish-plugin`): a second push to `beta` from the workflow needs a
+rebase-and-retry path, leaves the tag `mcp-vV` showing a plugin that pins
+the previous version, and is a commit the rehearsal would have to model as
+well. In the release commit the released state is consistent at every tag,
+nothing else is pushed, and the commit is `chore` and `[skip ci]`, so it
+releases nothing and starts no workflow.
 
-Skill-only edits reach users only with the next release, because the
-plugin version changes only there. Skill commits should therefore use
-`fix(skill)` / `feat(skill)` so that semantic-release cuts a release.
+The cost is a window: `beta` pins V from the release commit until
+`publish-pypi-mcp` has uploaded V (the length of the wheel and smoke jobs,
+minutes). A user who updates the plugin inside that window gets a server
+that fails to start until the upload is done. If the upload fails for
+good, `beta` pins a version absent from PyPI until a re-run of the failed
+jobs or the next server release (MAINTAINER.md failure table). This is
+accepted (owner decision; beta users are not weighed). To make a failure
+visible, `publish-pypi-mcp` ends with a step that retries `uvx --refresh
+--from simtest-funnel-mcp==V simtest-funnel-mcp --version` for a few
+minutes and fails unless it prints version V; that also proves that the
+plugin's exact command starts from PyPI.
+
+A library-only release does not touch the plugin (the library line's
+assets exclude every server file). The library release in the same run is
+followed by a server patch that pins it, which also bumps the plugin.
+
 Leaving `version` out (commit-SHA tracking) was rejected: the pin and the
 skill would then change at different times, and every unrelated commit to
 the directory would count as an update.
+
+**Consistency test.** `test_mcp_skill.py` fails when the plugin version,
+the `.mcp.json` pin, the skill's `metadata.version` and the server's
+`pyproject.toml` version differ, so a hand edit that breaks the coupling
+fails CI. The rehearsal checks that every server release commit touches
+exactly the three server files plus the three plugin files and that the
+plugin at the tag pins the released version.
 
 ### 7. Consistency tests (ordinary CI) and scenario evaluation (on demand)
 
@@ -300,11 +383,12 @@ the directory would count as an update.
   references one level deep, a table of contents in files over 100 lines,
   and a credit line wherever `open-meteo` appears.
 - Plugin: `.mcp.json` pin and `plugin.json` version agree with each
-  other and are a valid PEP 440 version, with no top-level `bin/` and no
-  escaping symlink. `claude plugin validate --strict` on the plugin and the
-  marketplace (installing the Claude Code CLI in the job with npm; **not
-  confirmed** that `validate` runs without authentication, and if it does
-  not, the step is dropped and the Python checks remain).
+  other and with the server version and are a valid PEP 440 version, with
+  no top-level `bin/` and no escaping symlink. `claude plugin validate
+  --strict` on the plugin and the marketplace runs in its own CI job
+  (Claude Code CLI installed with npm at a pinned version; `validate` needs
+  no login, checked 2026-11-29), together with the agentskills.io
+  reference validator (`uvx --from skills-ref agentskills validate`).
 
 **On demand** (`claude plugin eval`, workflow `skill-eval.yml` with
 `workflow_dispatch`, `ANTHROPIC_API_KEY` secret, `--max-cost-usd`, pinned
@@ -345,8 +429,8 @@ and Claude Desktop (§8). These are listed as manual tasks.
 | Step | What it needs | Unknowns to settle first |
 | --- | --- | --- |
 | A. Claude Desktop extension | `manifest.json` (manifest 0.4, `server.type: "uv"`, a bundled `pyproject.toml` depending on `simtest-funnel-mcp==V`, a three-line entry point calling `simtest_funnel_mcp.server:main`), `user_config` `output_dir` (directory, needed because Desktop declares no roots per our README) and `allow_hosts`. `mcpb pack` in the release workflow, `.mcpb` as a GitHub Release asset, and later submission through the desktop-extension form. Signing is optional. | Whether current Claude Desktop supports the `uv` type and installs uv itself (not stated in the support article). If not: a `binary`/`python` bundle is impractical (native wheels per platform), and the fallback is documenting `claude_desktop_config.json` with `uvx`. A manual test on macOS and Windows is required. |
-| B. Skill for claude.ai | A release asset `funnel-signal-comparison.zip` (the skill folder unchanged), uploaded via Customize > Skills (code execution must be on). Alternatively, users add the marketplace under Customize > Plugins: chat gets the skill, Cowork also gets the local server, and Claude Code gets it as `@synced`. | Chat ignores local MCP servers, so in chat the skill runs its "tools missing" path. An optional fallback (`pip install simtest-funnel` in the code-execution sandbox for uploaded files) is a separate decision, **not yet confirmed**, and is recommended as deferred. A skill uploaded to claude.ai also syncs into Claude Code next to the plugin's copy, and the plugin skill's namespace keeps them apart, but both may trigger. |
-| C. Official MCP registry | `server.json` (name `io.github.symoptia/simtest-funnel-mcp`, `packages[{registryType: "pypi", identifier: "simtest-funnel-mcp", version, transport: {type: "stdio"}}]`). The `mcp-name: io.github.symoptia/simtest-funnel-mcp` marker as an HTML comment in the server README (it becomes the PyPI description, so it must be in the release *before* the first registry publish). A `publish-registry` job after `publish-pypi` with `mcp-publisher login github-oidc` (works for organization namespaces) and a pinned, Sigstore-verified `mcp-publisher`. | The registry is in preview. Name case (`Symoptia` vs `symoptia`) is not stated. Top-level `version` must be semver (`1.0.0-beta.20` or `0.x.y`) while the package `version` is PEP 440 (`1.0.0b20`), and whether the two may differ is not stated explicitly. It depends on the versioning change. |
+| B. Skill for claude.ai | A release asset `funnel-signal-comparison.zip` (the skill folder unchanged), uploaded via Customize > Skills (code execution must be on). Alternatively, users add the marketplace under Customize > Plugins: chat gets the skill, Cowork also gets the local server, and Claude Code gets it as `@synced`. | Chat ignores local MCP servers, so in chat the skill runs its "tools missing" path. An optional fallback (`pip install simtest-funnel` in the code-execution sandbox for uploaded files) is a separate decision: deferred (**recommendation taken**). A skill uploaded to claude.ai also syncs into Claude Code next to the plugin's copy, and the plugin skill's namespace keeps them apart, but both may trigger. |
+| C. Official MCP registry | `server.json` (name `io.github.symoptia/simtest-funnel-mcp`, `packages[{registryType: "pypi", identifier: "simtest-funnel-mcp", version, transport: {type: "stdio"}}]`). The `mcp-name: io.github.symoptia/simtest-funnel-mcp` marker as an HTML comment in the server README (it becomes the PyPI description, so it must be in the release *before* the first registry publish). A `publish-registry` job after `publish-pypi-mcp` with `mcp-publisher login github-oidc` (works for organization namespaces) and a pinned, Sigstore-verified `mcp-publisher`. | The registry is in preview. Name case (`Symoptia` vs `symoptia`) is not stated. Top-level `version` must be semver; with the server's own final `0.x` versions the semver and PEP 440 forms coincide. |
 | D. Other agent frameworks | Expose the same skill folder under `.agents/skills/funnel-signal-comparison` (symlink to the plugin's copy) and mention it and the server registration in `AGENTS.md`. | `.agents/skills` is managed by OpenSpec (`.openspec-target`). Check that `openspec update` leaves foreign entries alone. Which frameworks read `.agents/skills` was **not verified** in this research. Users outside this repository still copy the folder by hand. |
 
 ## Risks / Trade-offs
@@ -356,12 +440,13 @@ and Claude Desktop (§8). These are listed as manual tasks.
   changes check the skill (a task adds this to the PR template or
   AGENTS.md), and the scenario suite catches behavioural drift before
   stable releases.
-- [Plugin pin lags a release by the wheel-matrix time] → Intended. The
-  plugin never points to an uninstallable version. If `publish-plugin`
-  fails, the plugin stays one release behind until the job is re-run.
-- [A second push to `main`/`beta` after semantic-release] → `[skip ci]`
-  avoids a loop. The commit touches only `plugins/simtest-funnel/`. A
-  concurrent push gets one rebase retry.
+- [The plugin on `beta` pins V a few minutes before PyPI serves V, and
+  indefinitely if the upload fails] → Accepted (§6). `publish-pypi-mcp`
+  fails visibly when V does not start from PyPI; recovery is a re-run of
+  the failed jobs or the next server release, as for any failed upload.
+- [The release commit starting another release] → It is `chore` and
+  `[skip ci]`; the rehearsal releases further scenarios on top of it and
+  would fail if it counted.
 - [Auto-update is off for third-party marketplaces] → The README tells
   users how to turn it on or update by hand. Until they do, they keep the
   previous working pin.
@@ -387,5 +472,4 @@ a plugin is ever withdrawn), and users fall back to manual registration.
 
 - Exact wording of the reference files. It follows from the scenario runs
   and does not change the structure.
-- Whether `claude plugin validate` runs unauthenticated in CI (task 6.3
-  either keeps or drops that step).
+- Whether `""` counts as a default for Cowork (task 7.3).

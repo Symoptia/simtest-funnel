@@ -43,12 +43,17 @@ agent both the tools and the workflow.
 - **Claude Code plugin** `simtest-funnel` bundling the skill and the MCP
   server configuration (`uvx` with an exact server version, network access
   off, optional allow-listed hosts and output directory as user settings).
-  It is published through a plugin marketplace in this repository, with
-  `main` as the stable channel and `beta` as the pre-release channel.
-- **Release mechanics**: each release updates the plugin's version and
-  its pinned server version, but only after the server is on PyPI and
-  starts from there. Nothing in the plugin ever points to a server version
-  that cannot be installed.
+  It is published through a plugin marketplace `symoptia` in this
+  repository. The server's final versions are released from `beta` only,
+  so the marketplace is used from `beta` (`Symoptia/simtest-funnel#beta`)
+  until a stable release exists on `main`.
+- **Release mechanics**: the plugin belongs to the server's own version
+  line (`simtest-funnel-mcp`, tags `mcp-v<version>`). Plugin version =
+  pinned server version = server release version. The server line's
+  release commit writes all three, so a tag never shows a plugin that
+  points elsewhere, and no extra commit or push follows a release. After
+  the PyPI upload the workflow checks that the pinned version installs and
+  starts from PyPI.
 - **Later, separately shippable steps** (planned in design.md, specified
   in their own changes): a Claude Desktop extension (`.mcpb`), the skill as
   an uploadable zip for claude.ai, an entry in the official MCP registry,
@@ -57,7 +62,8 @@ agent both the tools and the workflow.
 Out of scope: changes to the server's tools or arguments; plotting
 packaging (owner decision: matplotlib stays in the default install, so all
 three tools are always available); the MCP server's own version line
-(pending change; this change depends on it, see design.md).
+(change `split-mcp-versioning`, implemented: `simtest-funnel-mcp 0.1.0` is
+on PyPI); the later client steps listed above.
 
 ## Capabilities
 
@@ -80,11 +86,15 @@ three tools are always available); the MCP server's own version line
   (plugin manifest, `.mcp.json`, the skill, the evaluation suite), a
   consistency test module, and documentation in the MCP server README and
   root README.
-- `release.yml` / `.releaserc.json`: a post-publish step that updates the
-  plugin version and server pin once the PyPI upload has been verified.
-- CI: one more job (plugin and skill validation, consistency tests); the
-  scenario evaluation is a manually triggered workflow that needs an API
-  key secret.
-- Depends on the pending decision about a separate 0.x version line for
-  the MCP server (it decides which version the plugin pins and where the
-  release step reads it from).
+- `release.config.cjs` (server line): `prepareCmd` also runs
+  `scripts/release/plugin-version.sh`, which copies the server version from
+  `python/simtest-funnel-mcp/pyproject.toml` into the plugin manifest, the
+  `.mcp.json` pin and the skill's `metadata.version`; those files join the
+  line's `git` assets. `.claude-plugin/` joins the server line's paths.
+  `release.yml`: `publish-pypi-mcp` ends with a check that the pinned
+  version starts from PyPI. `scripts/release/dry-run.sh` and the node
+  tests cover the new release-commit contents.
+- CI: one more job (plugin and skill validation with `claude plugin
+  validate --strict` and the agentskills.io validator); the consistency
+  tests run in the existing Python job. The scenario evaluation is a
+  manually triggered workflow that needs an API key secret.
