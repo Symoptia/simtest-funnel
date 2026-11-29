@@ -2061,7 +2061,7 @@ requires-dist = [{ name = "numpy", specifier = ">=1.26" }]
 
 [[package]]
 name = "simtest-funnel-mcp"
-version = "0.0.0"
+version = "0.1.0"
 source = { editable = "python/simtest-funnel-mcp" }
 dependencies = [
     { name = "anyio" },
