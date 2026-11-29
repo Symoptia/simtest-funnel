@@ -154,19 +154,20 @@ configuration in `release.config.cjs`, selected by `RELEASE_LINE`):
 
 | | Library line | Server line |
 | --- | --- | --- |
-| Packages | `simtest-funnel-core` (crates.io), `simtest-funnel` (PyPI), `@simtest-js/funnel` (npm), docs site | `simtest-funnel-mcp` (PyPI) |
+| Packages | `simtest-funnel-core` (crates.io), `simtest-funnel` (PyPI), `@simtest-js/funnel` (npm), docs site | `simtest-funnel-mcp` (PyPI), Claude Code plugin `simtest-funnel@symoptia` (marketplace on `beta`) |
 | Version | shared, `1.0.0-beta.N` on `beta` (PyPI `1.0.0bN`), stable on `main` | own `0.x`, final versions only, from `beta` only |
 | Tag / note | `v<version>`, note `{"channels":["beta"]}` on `beta`, `[null]` on `main` | `mcp-v<version>`, note `{"channels":[null]}` |
 | Changelog | `CHANGELOG.md` | `python/simtest-funnel-mcp/CHANGELOG.md` |
 | GitHub Release | `v<version>` (pre-release on `beta`) | `simtest-funnel-mcp <version>` (becomes "Latest") |
-| Release commit | `chore(release): <version> [skip ci]` | `chore(release): simtest-funnel-mcp <version> [skip ci]` |
+| Release commit | `chore(release): <version> [skip ci]` | `chore(release): simtest-funnel-mcp <version> [skip ci]`, also carrying the plugin version and server pin |
 | Workflow jobs | `release-lib` → `wheels-lib`, `publish-pypi-lib`, `publish-crate`, `publish-docs` (npm inside `release-lib`) | `release-mcp` → `wheels-mcp`, `publish-pypi-mcp` |
 
 **Which line a commit releases** depends only on the files it changes
 (`scripts/release/path-filter.mjs`), never on the scope: a releasing
 commit (`feat`, `fix`, `perf`, breaking) counts for the server line when it
-changes a file in `python/simtest-funnel-mcp/` or `plugins/simtest-funnel/`
-(the skill and plugin), and for the library line when it changes any other
+changes a file in `python/simtest-funnel-mcp/`, `plugins/simtest-funnel/`
+(the skill and plugin) or `.claude-plugin/` (the marketplace), and for the
+library line when it changes any other
 file except `uv.lock`. A commit touching both releases both. The library
 line keeps the default (angular) commit preset; the server line uses the
 `conventionalcommits` preset, where `!` and `BREAKING CHANGE` bump the
@@ -182,6 +183,23 @@ simtest-funnel V" in its notes), so every library release on `beta` is
 followed in the same run by a server patch release. In the uv workspace
 the server always runs against the library at HEAD; the pin matters only
 for the published package.
+
+**Claude Code plugin.** Plugin version = pinned server version = server
+release version. The server line's `prepareCmd` runs
+`scripts/release/plugin-version.sh` after `python-version.sh`; it copies the
+version from `python/simtest-funnel-mcp/pyproject.toml` into
+`plugins/simtest-funnel/.claude-plugin/plugin.json`, the
+`simtest-funnel-mcp==<V>` pin in `plugins/simtest-funnel/.mcp.json` and the
+skill's `metadata.version`. The three files are git assets of the server
+line, so they change only in its release commit (the commit `mcp-v<V>`
+points to); never edit them by hand (`test_mcp_skill.py` fails when they
+differ from the server's version). Users add the marketplace from `beta`
+(`Symoptia/simtest-funnel#beta`), because only `beta` carries server
+releases. From the release commit until `publish-pypi-mcp` has uploaded V,
+the plugin on `beta` pins a version PyPI does not serve yet (minutes);
+`publish-pypi-mcp` ends by starting `uvx --refresh --from
+simtest-funnel-mcp==V simtest-funnel-mcp --version` from PyPI and fails if
+that does not print V.
 
 **Order and guards in one run** (push to `beta`):
 
@@ -283,7 +301,7 @@ packaging files run it for both lines.
 | `wheels-lib` or `publish-pypi-lib` | library tag, GitHub Release, npm and crates.io exist, nothing (or part) on PyPI; a server released in the same run is tagged but not uploaded (`publish-pypi-mcp` waits) | transient: `gh run rerun <RUN_ID> --failed --repo Symoptia/simtest-funnel` (builds from the tags; `--skip-existing` completes a partial upload), which uploads the library and then the server. Real defect: `fix:` commit; the next run releases a new library and server version, the failed versions stay absent from PyPI |
 | `release-mcp`: `pin-library.sh` "simtest-funnel V is neither released in this run nor installable from PyPI" | no server commit, tag or release; the library of this run is unaffected | publish library V first (re-run the failed jobs of the run that released it), then re-run `release-mcp` (or push again) |
 | `release-mcp` other (lockfile guard, push race: "local branch is behind") | no server tag | re-run the job; a push that arrived meanwhile is released by its own run |
-| `wheels-mcp` or `publish-pypi-mcp` | server tag and GitHub Release exist, server not on PyPI; library unaffected | transient: re-run the failed jobs. Real defect: `fix(mcp):` commit; the next server release supersedes the missing version |
+| `wheels-mcp` or `publish-pypi-mcp` (including its final "plugin's pinned server starts from PyPI" step) | server tag and GitHub Release exist, server not on PyPI (or not installable); the plugin on `beta` pins that version, so plugin users whose update picked it up get a server that does not start; library unaffected | transient: re-run the failed jobs. Real defect: `fix(mcp):` commit; the next server release supersedes the missing version and moves the plugin pin with it |
 
 Nothing on PyPI ever depends on a version that is absent there: the server
 is uploaded only after its pinned library.

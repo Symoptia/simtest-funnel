@@ -18,6 +18,8 @@ on:
       - crates/simtest-funnel-python/pyproject.toml
       - python/simtest-funnel-mcp/pyproject.toml
       - python/simtest-funnel-mcp/CHANGELOG.md
+      - plugins/simtest-funnel/.claude-plugin/plugin.json
+      - plugins/simtest-funnel/.mcp.json
   pull_request:
     branches: [main, beta, develop]
     paths: *paths

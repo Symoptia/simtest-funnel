@@ -1,5 +1,5 @@
 // Tests of the release shell scripts (pep440.sh, python-version.sh,
-// pin-library.sh) on a scratch copy of the two Python projects, with a
+// pin-library.sh, plugin-version.sh) on a scratch copy of the two Python projects, with a
 // file:// stand-in for the PyPI JSON API, and of release.config.cjs.
 // Run: node --test scripts/release/   (make test-release)
 
@@ -15,6 +15,9 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
 const LIB = "crates/simtest-funnel-python/pyproject.toml";
 const MCP = "python/simtest-funnel-mcp/pyproject.toml";
+const PLUGIN_JSON = "plugins/simtest-funnel/.claude-plugin/plugin.json";
+const MCP_JSON = "plugins/simtest-funnel/.mcp.json";
+const SKILL_MD = "plugins/simtest-funnel/skills/funnel-signal-comparison/SKILL.md";
 let tmp;
 let pypi;
 
@@ -49,10 +52,10 @@ before(() => {
   tmp = mkdtempSync(join(tmpdir(), "release-scripts-"));
   pypi = join(tmp, "pypi");
   mkdirSync(join(tmp, "scripts", "release"), { recursive: true });
-  for (const s of ["pep440.sh", "python-version.sh", "pin-library.sh"]) {
+  for (const s of ["pep440.sh", "python-version.sh", "pin-library.sh", "plugin-version.sh"]) {
     copyFileSync(join(here, s), join(tmp, "scripts", "release", s));
   }
-  for (const f of [LIB, MCP]) {
+  for (const f of [LIB, MCP, PLUGIN_JSON, MCP_JSON, SKILL_MD]) {
     mkdirSync(dirname(join(tmp, f)), { recursive: true });
     copyFileSync(join(root, f), join(tmp, f));
   }
@@ -165,6 +168,54 @@ describe("pin-library.sh", () => {
   });
 });
 
+describe("plugin-version.sh", () => {
+  const plugin = () => JSON.parse(read(PLUGIN_JSON)).version;
+  const pinned = () => JSON.parse(read(MCP_JSON)).mcpServers["simtest-funnel"].args.join(" ");
+  const skill = () => read(SKILL_MD).match(/^---\n[\s\S]*?\nmetadata:\n(?:  .*\n)*?  version: "([^"]*)"\n/)[1];
+
+  test("copies the server version from pyproject.toml into the plugin", () => {
+    run("python-version.sh", ["simtest-funnel-mcp", "0.7.1"]);
+    const r = run("plugin-version.sh");
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(plugin(), "0.7.1");
+    assert.equal(pinned(), "--from simtest-funnel-mcp==0.7.1 simtest-funnel-mcp");
+    assert.equal(skill(), "0.7.1");
+  });
+
+  test("a second run is a no-op", () => {
+    const before = [PLUGIN_JSON, MCP_JSON, SKILL_MD].map(read);
+    const r = run("plugin-version.sh");
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual([PLUGIN_JSON, MCP_JSON, SKILL_MD].map(read), before);
+  });
+
+  test("an explicit version is written in PEP 440 form; nothing else changes", () => {
+    const before = read(PLUGIN_JSON);
+    const r = run("plugin-version.sh", ["0.8.0-rc.1"]);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(plugin(), "0.8.0rc1");
+    assert.equal(read(PLUGIN_JSON), before.replace('"version": "0.7.1"', '"version": "0.8.0rc1"'));
+    assert.match(pinned(), /simtest-funnel-mcp==0\.8\.0rc1 /);
+  });
+
+  test("refuses a version that is not a release version", () => {
+    const before = read(PLUGIN_JSON);
+    for (const bad of ["0.8", "latest", ">=0.1"]) {
+      assert.notEqual(run("plugin-version.sh", [bad]).status, 0, bad);
+    }
+    assert.equal(read(PLUGIN_JSON), before);
+  });
+
+  test("refuses a manifest without exactly one version line", () => {
+    const good = read(MCP_JSON);
+    writeFileSync(join(tmp, MCP_JSON), good.replace(/simtest-funnel-mcp==[^"]*/, "simtest-funnel-mcp"));
+    const r = run("plugin-version.sh", ["0.9.0"]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /expected exactly one simtest-funnel-mcp== pin/);
+    writeFileSync(join(tmp, MCP_JSON), good);
+  });
+});
+
 describe("release.config.cjs", () => {
   function load(line, offline = false) {
     const out = execFileSync(
@@ -190,10 +241,15 @@ describe("release.config.cjs", () => {
     assert.equal(c.tagFormat, "v${version}");
     assert.deepEqual(c.branches, ["main", { name: "beta", prerelease: true }]);
     const filter = opts(c, "path-filter.mjs");
-    assert.deepEqual(filter.exclude, ["python/simtest-funnel-mcp/", "plugins/simtest-funnel/", "uv.lock"]);
+    assert.deepEqual(filter.exclude, [
+      "python/simtest-funnel-mcp/",
+      "plugins/simtest-funnel/",
+      ".claude-plugin/",
+      "uv.lock",
+    ]);
     assert.equal(filter.preset, undefined, "default preset as before the split");
     const assets = opts(c, "/git").assets;
-    assert.ok(!assets.some((a) => a.startsWith("python/simtest-funnel-mcp/")));
+    assert.ok(!assets.some((a) => a.startsWith("python/simtest-funnel-mcp/") || a.startsWith("plugins/")));
     assert.doesNotMatch(opts(c, "/exec").prepareCmd, /simtest-funnel-mcp|pin-library/);
     assert.ok(names(c).includes("@semantic-release/github"));
     assert.equal(opts(c, "/npm").npmPublish, undefined);
@@ -204,17 +260,26 @@ describe("release.config.cjs", () => {
     assert.equal(c.tagFormat, "mcp-v${version}");
     assert.deepEqual(c.branches, ["beta"]);
     const filter = opts(c, "path-filter.mjs");
-    assert.deepEqual(filter.include, ["python/simtest-funnel-mcp/", "plugins/simtest-funnel/"]);
+    assert.deepEqual(filter.include, ["python/simtest-funnel-mcp/", "plugins/simtest-funnel/", ".claude-plugin/"]);
     assert.equal(filter.preset, "conventionalcommits");
     assert.deepEqual(filter.releaseRules, [{ breaking: true, release: "minor" }]);
     assert.equal(opts(c, "/changelog").changelogFile, "python/simtest-funnel-mcp/CHANGELOG.md");
     const changelog = readFileSync(join(root, "python/simtest-funnel-mcp/CHANGELOG.md"), "utf8");
     assert.ok(changelog.startsWith(opts(c, "/changelog").changelogTitle), "changelog header matches");
     assert.match(opts(c, "/exec").prepareCmd, /^bash scripts\/release\/pin-library\.sh && /);
+    // The plugin version is copied from the server's pyproject.toml after
+    // python-version.sh has written it.
+    assert.match(
+      opts(c, "/exec").prepareCmd,
+      /python-version\.sh simtest-funnel-mcp '\$\{nextRelease\.version\}' && bash scripts\/release\/plugin-version\.sh && /,
+    );
     assert.deepEqual(opts(c, "/git").assets, [
       "python/simtest-funnel-mcp/pyproject.toml",
       "python/simtest-funnel-mcp/CHANGELOG.md",
       "uv.lock",
+      "plugins/simtest-funnel/.claude-plugin/plugin.json",
+      "plugins/simtest-funnel/.mcp.json",
+      "plugins/simtest-funnel/skills/funnel-signal-comparison/SKILL.md",
     ]);
     assert.match(opts(c, "/git").message, /^chore\(release\): simtest-funnel-mcp \$\{nextRelease\.version\} \[skip ci\]/);
     assert.equal(opts(c, "/github").releaseNameTemplate, "simtest-funnel-mcp <%= nextRelease.version %>");

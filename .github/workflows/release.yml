@@ -7,7 +7,8 @@ name: Release
 #                itself), docs site; tags v<version>
 #   release-mcp  server line on pushes to beta, after release-lib, on the
 #                commit release-lib left: simtest-funnel-mcp, its exact
-#                library pin; tags mcp-v<version>
+#                library pin and the Claude Code plugin's version and server
+#                pin (same release commit); tags mcp-v<version>
 #
 # Each line's builds, smoke tests and uploads depend only on its own
 # release job, so a failing server step never stops the library's
@@ -253,6 +254,27 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+      # The Claude Code plugin on beta pins this version from the release
+      # commit on (scripts/release/plugin-version.sh). Start it the way the
+      # plugin does, from PyPI, so that a version the plugin cannot install
+      # fails this run instead of passing silently. PyPI's index can lag
+      # the upload by a minute or two.
+      - name: Check that the plugin's pinned server starts from PyPI
+        env:
+          MCP_VERSION: ${{ needs.release-mcp.outputs.version }}
+        run: |
+          for attempt in $(seq 1 20); do
+            if out=$(uvx --refresh --from "simtest-funnel-mcp==$MCP_VERSION" simtest-funnel-mcp --version 2>&1) &&
+              grep -q "^simtest-funnel-mcp $MCP_VERSION " <<<"$out"; then
+              echo "$out"
+              echo "Plugin server simtest-funnel-mcp==$MCP_VERSION starts from PyPI: $out" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "attempt $attempt: not yet installable ($out)"
+            sleep 15
+          done
+          echo "::error::simtest-funnel-mcp==$MCP_VERSION does not start from PyPI; the plugin on beta pins it"
+          exit 1
 
   publish-crate:
     needs: release-lib

@@ -9,8 +9,9 @@
 //                       python/simtest-funnel-mcp/CHANGELOG.md, exact library pin
 //
 // A commit counts for the server line when it changes a file below one of
-// SERVER_PATHS and for the library line when it changes any other file
-// except uv.lock (scripts/release/path-filter.mjs); the scope of the commit
+// SERVER_PATHS (the server, the Claude Code plugin with its skill, and the
+// plugin marketplace) and for the library line when it changes any other
+// file except uv.lock (scripts/release/path-filter.mjs); the scope of the commit
 // message does not matter. In one workflow run the library line is released
 // first, then the server line (.github/workflows/release.yml).
 //
@@ -23,8 +24,15 @@
 const path = require("node:path");
 
 const PATH_FILTER = path.join(__dirname, "scripts", "release", "path-filter.mjs");
-const SERVER_PATHS = ["python/simtest-funnel-mcp/", "plugins/simtest-funnel/"];
+const SERVER_PATHS = ["python/simtest-funnel-mcp/", "plugins/simtest-funnel/", ".claude-plugin/"];
 const SERVER_PYPROJECT = "python/simtest-funnel-mcp/pyproject.toml";
+// Plugin version = pinned server version = server version, written by
+// scripts/release/plugin-version.sh into the server line's release commit.
+const PLUGIN_FILES = [
+  "plugins/simtest-funnel/.claude-plugin/plugin.json",
+  "plugins/simtest-funnel/.mcp.json",
+  "plugins/simtest-funnel/skills/funnel-signal-comparison/SKILL.md",
+];
 const SERVER_CHANGELOG = "python/simtest-funnel-mcp/CHANGELOG.md";
 // Kept on top of the server changelog; release notes are inserted below it.
 const SERVER_CHANGELOG_TITLE = [
@@ -109,10 +117,12 @@ function server() {
         {
           // pin-library.sh fails (and stops the release before the commit,
           // the tag and the GitHub Release) unless the pinned library was
-          // released in this run or is on PyPI.
+          // released in this run or is on PyPI. plugin-version.sh copies the
+          // version python-version.sh wrote into the plugin (PLUGIN_FILES).
           prepareCmd:
             "bash scripts/release/pin-library.sh" +
             " && bash scripts/release/python-version.sh simtest-funnel-mcp '${nextRelease.version}'" +
+            " && bash scripts/release/plugin-version.sh" +
             " && bash scripts/release/refresh-lockfiles.sh",
           successCmd: "echo '${nextRelease.version}' > .release-mcp-version",
         },
@@ -120,7 +130,7 @@ function server() {
       [
         "@semantic-release/git",
         {
-          assets: [SERVER_PYPROJECT, SERVER_CHANGELOG, "uv.lock"],
+          assets: [SERVER_PYPROJECT, SERVER_CHANGELOG, "uv.lock", ...PLUGIN_FILES],
           message:
             "chore(release): simtest-funnel-mcp ${nextRelease.version} [skip ci]\n\n${nextRelease.notes}",
         },

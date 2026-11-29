@@ -19,7 +19,9 @@
 #   3. "uploads" a released library version to the PyPI stand-in unless the
 #      scenario simulates a failed wheel build;
 #   4. checks the prediction against the outcome and the expected versions,
-#      pins, tags and the files each release commit touched.
+#      pins, tags and the files each release commit touched (a server release
+#      commit also carries the Claude Code plugin's version and server pin,
+#      scripts/release/plugin-version.sh).
 #
 # Modes:
 #   (default)          start from HEAD of this checkout; if no mcp-v* tag is
@@ -105,6 +107,15 @@ file_at() { g show "$1:$2"; }
 lib_version_at() { file_at "$1" crates/simtest-funnel-python/pyproject.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1; }
 mcp_version_at() { file_at "$1" python/simtest-funnel-mcp/pyproject.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1; }
 pin_at() { file_at "$1" python/simtest-funnel-mcp/pyproject.toml | grep -o '"simtest-funnel==[^"]*"' | sed 's/"simtest-funnel==\(.*\)"/\1/'; }
+# The Claude Code plugin at a commit: "<plugin.json version>/<.mcp.json pin>/<skill metadata.version>"
+# (all three equal the server version from the first server release that runs plugin-version.sh).
+plugin_at() {
+  local v p s
+  v=$(file_at "$1" plugins/simtest-funnel/.claude-plugin/plugin.json | sed -n 's/^  "version": "\(.*\)",$/\1/p')
+  p=$(file_at "$1" plugins/simtest-funnel/.mcp.json | grep -o '"simtest-funnel-mcp==[^"]*"' | sed 's/"simtest-funnel-mcp==\(.*\)"/\1/')
+  s=$(file_at "$1" plugins/simtest-funnel/skills/funnel-signal-comparison/SKILL.md | sed -n '1,/^---$/s/^  version: "\(.*\)"$/\1/p')
+  echo "$v/$p/$s"
+}
 remote_tags() { git --git-dir="$bare" tag -l "$1" | sort; }
 last_mcp() { git --git-dir="$bare" tag -l 'mcp-v*' --sort=-v:refname | head -n 1 | sed 's/^mcp-v//'; }
 
@@ -185,7 +196,7 @@ files_of() { g diff-tree --no-commit-id --name-only -r "$1"; }
 # --------------------------------------------------------------------------
 scenario() {
   local name=$1 want_lib=$2 want_mcp=$3 upload=$4
-  local before_head lib_before lib_last mcp_last pin_before
+  local before_head lib_before lib_last mcp_last pin_before plugin_before
   log "scenario: $name"
   local id
   id=$(printf "%s" "$name" | tr -c "A-Za-z0-9._-" "_")
@@ -193,6 +204,7 @@ scenario() {
   before_head=$(g rev-parse HEAD)
   lib_before=$(lib_version_at HEAD)
   pin_before=$(pin_at HEAD)
+  plugin_before=$(plugin_at HEAD)
   lib_last=$(git --git-dir="$bare" tag -l 'v*' --merged beta --sort=-v:refname | head -n 1 | sed 's/^v//')
   mcp_last=$(last_mcp)
   local commits
@@ -249,6 +261,7 @@ scenario() {
       check "$name: library release commit touches no server file ($bad)" test -z "$bad" || ok=0
       check "$name: server version and pin unchanged by the library release" \
         test "$(mcp_version_at "v$lib_v")/$(pin_at "v$lib_v")" = "$(mcp_version_at "$before_head")/$pin_before" || ok=0
+      check "$name: plugin unchanged by the library release" test "$(plugin_at "v$lib_v")" = "$plugin_before" || ok=0
       check "$name: library pyproject carries $(pep440 "$lib_v")" test "$(lib_version_at "v$lib_v")" = "$(pep440 "$lib_v")" || ok=0
     fi
   else
@@ -261,6 +274,7 @@ scenario() {
     none)
       check "$name: no server release (got ${mcp_v:-none}, exit $mcp_rc)" test -z "$mcp_v" -a "$mcp_rc" = 0 || ok=0
       check "$name: server prediction none (got ${p_mcp:-none})" test -z "$p_mcp" || ok=0
+      check "$name: plugin unchanged without a server release" test "$(plugin_at HEAD)" = "$plugin_before" || ok=0
       ;;
     refused)
       check "$name: server step failed" test "$mcp_rc" != 0 || ok=0
@@ -280,8 +294,22 @@ scenario() {
         check "$name: pin simtest-funnel==$e_pin (got $(pin_at "$t"))" test "$(pin_at "$t")" = "$e_pin" || ok=0
         local files
         files=$(files_of "$t" | sort | paste -sd ' ' -)
-        check "$name: server release commit touches only its assets ($files)" \
-          test "$files" = "python/simtest-funnel-mcp/CHANGELOG.md python/simtest-funnel-mcp/pyproject.toml uv.lock" || ok=0
+        # From the first commit that has the Claude Code plugin on, the
+        # release commit also carries its three version lines.
+        local want_files="python/simtest-funnel-mcp/CHANGELOG.md python/simtest-funnel-mcp/pyproject.toml uv.lock"
+        local has_plugin=""
+        if g cat-file -e "$t~1:plugins/simtest-funnel/.mcp.json" 2>/dev/null; then
+          has_plugin=1
+          want_files="plugins/simtest-funnel/.claude-plugin/plugin.json plugins/simtest-funnel/.mcp.json plugins/simtest-funnel/skills/funnel-signal-comparison/SKILL.md $want_files"
+        fi
+        check "$name: server release commit touches only its assets ($files)" test "$files" = "$want_files" || ok=0
+        if [ -n "$has_plugin" ]; then
+          check "$name: plugin version, server pin and skill metadata.version $mcp_v (got $(plugin_at "$t"))" \
+            test "$(plugin_at "$t")" = "$mcp_v/$mcp_v/$mcp_v" || ok=0
+          local plugindiff
+          plugindiff=$(g diff -U0 "$t~1" "$t" -- plugins/ | grep -Ev '^(\+\+\+|---) ' | grep -Ec '^[-+]' || true)
+          check "$name: release commit changes one line per plugin file ($plugindiff lines)" test "$plugindiff" = 6 || ok=0
+        fi
         local lockdiff
         lockdiff=$(g diff -U0 "$t~1" "$t" -- uv.lock | grep -E '^[-+]' | grep -Ev '^(\+\+\+|---) ' | paste -sd ' ' -)
         check "$name: uv.lock changes only the server's version line ($lockdiff)" \
@@ -478,6 +506,9 @@ scenario "feat touching both" release minor yes
 
 commit "fix(skill): skill-only change" plugins/simtest-funnel/skills/funnel-signal-comparison/SKILL.md
 scenario "skill-only fix" none patch yes
+
+commit "fix(plugin): marketplace-only change" .claude-plugin/marketplace.json
+scenario "marketplace-only fix" none patch yes
 
 printf '\n' >>"$work/uv.lock"
 g commit -q -am "fix(deps): lockfile-only change"

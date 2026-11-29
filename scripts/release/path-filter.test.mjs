@@ -18,7 +18,7 @@ import {
   verifyConditions,
 } from "./path-filter.mjs";
 
-const SERVER = ["python/simtest-funnel-mcp/", "plugins/simtest-funnel/"];
+const SERVER = ["python/simtest-funnel-mcp/", "plugins/simtest-funnel/", ".claude-plugin/"];
 const LIB = { line: "library", exclude: [...SERVER, "uv.lock"] };
 const MCP = {
   line: "simtest-funnel-mcp",
@@ -113,6 +113,8 @@ describe("path entries", () => {
     assert.ok(!inScope(["python/simtest-funnel-mcp/a.py"], [""], LIB.exclude));
     assert.ok(inScope(["plugins/simtest-funnel/skills/x/SKILL.md"], SERVER, []));
     assert.ok(!inScope(["plugins/other/x"], SERVER, []));
+    assert.ok(inScope([".claude-plugin/marketplace.json"], SERVER, []));
+    assert.ok(!inScope([".claude-plugin/marketplace.json"], [""], LIB.exclude));
   });
 
   test("PEP 440 forms", () => {
@@ -164,6 +166,22 @@ describe("commit assignment", () => {
     ]);
     assert.equal(await analyzeCommits(LIB, context([c])), null);
     assert.equal(await analyzeCommits(MCP, context([c])), "patch");
+  });
+
+  test("a marketplace fix releases the server, not the library", async () => {
+    const c = commit("fix(plugin): marketplace description", [".claude-plugin/marketplace.json"]);
+    assert.equal(await analyzeCommits(LIB, context([c])), null);
+    assert.equal(await analyzeCommits(MCP, context([c])), "patch");
+  });
+
+  test("the server release commit releases nothing", async () => {
+    const c = commit("chore(release): simtest-funnel-mcp 0.2.0 [skip ci]", [
+      "python/simtest-funnel-mcp/pyproject.toml",
+      "plugins/simtest-funnel/.claude-plugin/plugin.json",
+      "plugins/simtest-funnel/.mcp.json",
+    ]);
+    assert.equal(await analyzeCommits(LIB, context([c])), null);
+    assert.equal(await analyzeCommits(MCP, context([c])), null);
   });
 
   test("a chore touching both releases neither line", async () => {
