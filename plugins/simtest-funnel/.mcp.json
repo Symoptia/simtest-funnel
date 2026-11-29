@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "simtest-funnel": {
+      "command": "uvx",
+      "args": ["--from", "simtest-funnel-mcp==0.2.0", "simtest-funnel-mcp"],
+      "env": {
+        "SIMTEST_FUNNEL_MCP_ALLOW_HOSTS": "${user_config.allow_hosts}",
+        "SIMTEST_FUNNEL_MCP_OUTPUT_DIR": "${user_config.output_dir}"
+      }
+    }
+  }
+}

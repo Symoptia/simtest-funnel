@@ -1,0 +1,61 @@
+name: Release tooling
+
+# Tests of the two-line release setup (release.config.cjs, scripts/release/)
+# whenever it or something it reads changes: the node:test unit tests, the
+# shellcheck of the release scripts, and the end-to-end rehearsal of both
+# lines against a local bare repository (scripts/release/dry-run.sh), which
+# publishes nothing.
+
+on:
+  push:
+    branches: [main, beta, develop]
+    paths: &paths
+      - release.config.cjs
+      - scripts/release/**
+      - .github/workflows/release.yml
+      - .github/workflows/release-tooling.yml
+      - .github/workflows/python-wheels.yml
+      - crates/simtest-funnel-python/pyproject.toml
+      - python/simtest-funnel-mcp/pyproject.toml
+      - python/simtest-funnel-mcp/CHANGELOG.md
+      - plugins/simtest-funnel/.claude-plugin/plugin.json
+      - plugins/simtest-funnel/.mcp.json
+  pull_request:
+    branches: [main, beta, develop]
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci --prefix scripts/release --no-audit --no-fund
+      - run: node --test 'scripts/release/*.test.mjs'
+      # shellcheck is preinstalled on the Ubuntu runners.
+      - run: shellcheck scripts/release/*.sh
+
+  rehearsal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      # The release channels of existing tags (semantic-release notes).
+      - run: git fetch origin '+refs/notes/*:refs/notes/*'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      # The uv that wrote uv.lock, as in release.yml.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      - run: npm ci --prefix scripts/release --no-audit --no-fund
+      - name: Rehearse both release lines (scripts/release/dry-run.sh)
+        run: bash scripts/release/dry-run.sh

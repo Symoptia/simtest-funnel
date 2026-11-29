@@ -1,0 +1,15 @@
+{
+  "name": "symoptia",
+  "description": "Symoptia plugins for Claude Code: simtest-funnel, funnel (tolerance-tube) comparison of simulation and measurement signals.",
+  "owner": {
+    "name": "Symoptia",
+    "url": "https://github.com/Symoptia"
+  },
+  "plugins": [
+    {
+      "name": "simtest-funnel",
+      "source": "./plugins/simtest-funnel",
+      "category": "development"
+    }
+  ]
+}

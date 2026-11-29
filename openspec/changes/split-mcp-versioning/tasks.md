@@ -1,0 +1,48 @@
+# Tasks
+
+## 1. Owner decisions and prerequisites
+
+- [x] 1.1 Owner confirms or changes the choices marked "not yet confirmed" (design §1 version ordering, §2 path assignment, §4 automatic pin patches, §11 plugin reading); verify the answers are recorded in design.md and, if §1 changes to option C or E, tasks 2.2, 2.3 and 7.x are adjusted before starting — option D confirmed, §2/§4/§11 accepted as recommended; recorded at the top of design.md "Decisions"
+- [x] 1.2 Archive `add-cross-platform-wheels` (its first full release has published) so the `python-distribution` delta has a target; verify `openspec validate split-mcp-versioning --strict` no longer reports "target spec does not exist" — archived before this change was implemented; validate passes
+
+## 2. Release configurations
+
+- [x] 2.1 `scripts/release/path-filter.mjs`: semantic-release plugin wrapping `commit-analyzer` and `release-notes-generator` with include/exclude path prefixes and the server's pin-change patch with a "Pins simtest-funnel X" note (design §2, §4), plus `node:test` tests on a temporary git repository (server-only, library-only, both, `uv.lock`-only, pin change without commits, `feat(mcp)!` → minor); verify the tests pass with `node --test` — `scripts/release/path-filter.test.mjs` (18 tests, also skill-only, chore, mis-scoped commit, BREAKING CHANGE footer, notes per line, dry-run override, report); `make test-release`
+- [x] 2.2 Reduce `.releaserc.json` to the library line (`tagFormat`, path filter excluding the server set, `prepareCmd` and git assets without the server files) and add the server configuration (`branches: ["beta"]`, `mcp-v` tags, `conventionalcommits` preset, breaking → minor, server changelog, release name template, commit message) (design §3); verify with the dry-run harness of 2.4 — both in `release.config.cjs`, selected by `RELEASE_LINE` (design §3: semantic-release has no `--config`, and a local `.releaserc` overrides `--extends`); config shape also checked by `scripts/release/scripts.test.mjs`
+- [x] 2.3 `scripts/release/pin-library.sh`: read the library version, write `simtest-funnel==<V>` into the server's `pyproject.toml`, accept V when it equals `LIB_RELEASED_VERSION`, otherwise require the PyPI JSON for the PEP 440 version to list files, fail with a message naming the version (design §5); verify with shellcheck and by running it against a released version (passes), a non-existent one (fails, file unchanged after `git checkout`) and the same-run case — `scripts.test.mjs`: released on (stand-in and real) PyPI, same run, missing (file unchanged without any checkout: the check runs before the write), listed without files; shellcheck 0.11.0 clean
+- [x] 2.4 `scripts/release/dry-run.sh`: clone the repository into a temporary directory with a local bare remote (tags and `refs/notes/semantic-release-*` included), add the bootstrap tag of §10 and scripted test commits, run both configurations with `--dry-run --no-ci`; verify it reports library `1.0.0-beta.22` / server `0.1.0` for a library fix plus server feat, server `0.1.1` pinning the new library for a library-only fix, and "not configured" for the server on `main` — the harness also performs the real (offline) release runs against the local remote and checks prediction = outcome, versions, pins, tags, release-commit files, lockfile diffs, changelog and the PyPI guard; `--migration origin/beta [--together]` replays commits A and B on `origin/beta` (52a1b78): A releases nothing, B releases server 0.1.0 pinning 1.0.0b22, then library-only, server-only, both, skill-only, uv.lock-only, chore, breaking, failed library upload, refused server, re-run and `main` scenarios all pass
+- [x] 2.5 Keep `scripts/release-refresh-lockfiles.sh` working for both lines (design §7); verify by running each line's `prepareCmd` in a scratch clone with uv 0.11.25: the library run changes only the library `version =` lines, the server run only the `simtest-funnel-mcp` line of `uv.lock`, and the guard passes — moved to `scripts/release/refresh-lockfiles.sh`; exercised by every release run of the rehearsal (uv 0.11.25), which asserts the server release commit's `uv.lock` diff is exactly its version line
+
+## 3. Server package
+
+- [x] 3.1 `--version` prints server and installed library version (design §8); verify with a unit test and `uv run simtest-funnel-mcp --version`, and that `serverInfo.version` in the stdio end-to-end test equals the package version — `test_version_option_names_server_and_library`, `test_python_packages_report_pep_440_versions`, assertion in `test_stdio_end_to_end`; in commit B
+- [x] 3.2 Set the server's `pyproject.toml` version to `0.0.0`, add `python/simtest-funnel-mcp/CHANGELOG.md` with the header of design §9; verify `uv lock --check` passes after `uv lock` and `make test-python` passes
+
+## 4. Workflows
+
+- [x] 4.1 `python-wheels.yml`: `lib_ref` / `mcp_ref` inputs, library jobs and server build conditional, new `smoke-mcp` job (3 rows) installing the pinned library from the run's artifacts or as a first-party requirement from PyPI, library `smoke` without `--mcp` (design §6); verify `actionlint` with shellcheck reports nothing and a manual run with only `mcp_ref` (current `beta`) passes with the pinned `simtest-funnel` from PyPI — implemented (plus `lib_from_run`, manual `lines` input, `wheel_smoke.py --expect-library`); actionlint 1.7.12 + shellcheck 0.11.0 clean; the manual run needs the workflow on the remote (after the push: `gh workflow run python-wheels.yml --ref beta -f lines=mcp`)
+- [x] 4.2 `release.yml`: jobs `release-lib` and `release-mcp`, outputs per line, `concurrency`, `publish-pypi-lib` and `publish-pypi-mcp` with per-package file checks, crate/docs depending on `release-lib`, exact semantic-release package versions, and a `workflow_dispatch` dry-run input that runs both configurations with `--dry-run` and skips every publish job (design §3, §6); verify `actionlint` reports nothing and a dry-run dispatch on `beta` reports the versions expected by 2.4 without creating tags (`git ls-remote --tags origin` unchanged) — implemented (a dispatch is always a dry run, no input needed; `wheels-lib` / `wheels-mcp` call the wheel workflow per line); actionlint clean; the dispatch can only run once the workflow is on `beta`
+- [x] 4.3 Run `scripts/release/dry-run.sh` and the `path-filter` tests in CI when release files change (`ci.yml`, path filter on `.releaserc*`, `scripts/release/**`, `release.yml`); verify the job passes on the pull request — implemented as `release-tooling.yml` (own workflow, since a path filter is per workflow); the unit tests also run in `make test`; passing on GitHub not yet observed
+
+## 5. Bootstrap and first release (on `beta`)
+
+- [x] 5.1 Tag `mcp-v0.0.0` on commit A (not on its parent, a library release commit: design §10 step 3, E10) with note `{"channels":[null]}` in `refs/notes/semantic-release-mcp-v0.0.0` using `scripts/release/bootstrap-mcp-line.sh`, and push both before the branch (maintainer); verify `git ls-remote origin 'refs/*mcp-v0.0.0*'` lists the tag and the note — script tested in the rehearsal (creates, is idempotent, refuses a tagged commit and moving the tag)
+- [x] 5.2 Push commit A (`ci(release): ...`) and commit B (`feat(mcp): ...`) in one push to `beta`; verify the run releases `mcp-v0.1.0` pinning the library version then on `beta` (1.0.0b22 at implementation time), no library release, a GitHub Release titled `simtest-funnel-mcp 0.1.0`, and `uvx --refresh simtest-funnel-mcp@0.1.0 --version` from PyPI prints `0.1.0` and that library version
+- [x] 5.3 Owner yanks every `simtest-funnel-mcp` `1.0.0bN` release (`1.0.0b12`–`1.0.0b22` at implementation time) on PyPI with the reason of design §1, only after 5.2's check; verify `uv pip compile` of `simtest-funnel-mcp` with and without `--prerelease allow` selects `0.1.0` and the PyPI JSON lists those releases as yanked
+- [ ] 5.4 Next library change on `beta`: verify the run releases the library pre-release and, in the same run, a server patch pinning it, uploaded after the library (job order in the run log)
+
+## 6. Documentation
+
+- [x] 6.1 Server README: version line, `--version`, `uvx simtest-funnel-mcp@latest`, uv ≥ 0.12.0, changelog link, yanked `1.0.0bN` note (design §12); verify the text names each item of the spec "Versioning documented" — section "Versions" (commit B), including how to run one specific server version
+- [x] 6.2 Root `README.md`: one paragraph on the two version lines; verify by review — plus the commit-to-line rule under "Conventional Commits" and the new make targets
+- [x] 6.3 `MAINTAINER.md`: both lines, tags and notes, path rule, dry run, per-line failure states and recovery, `main` → `beta` merge after stable library releases, the yank record; `AGENTS.md` "Releasing" and "Conventional Commits" (path rule, `mcp`/`skill` scopes); verify by review against design §3–§7 and §10 — MAINTAINER.md also has the bootstrap commands and the yank as a marked manual owner step with the exact list and order
+- [x] 6.4 Check `.github/copilot-instructions.md` and `docs/` for release or version statements and update them; verify `grep -rn "1.0.0-beta\|same version" .github docs README.md python/simtest-funnel-mcp/README.md` finds nothing outdated — none found
+
+## 7. Integration checks
+
+- [x] 7.1 Run `make lint`, `make test` and `openspec validate split-mcp-versioning --strict`; verify all pass
+
+## Workflow follow-up
+
+- Tell the `add-claude-skill` change that the plugin pins the 0.x server version from `release-mcp`'s outputs `version` / `pin` (design §11), and that `.releaserc.json` is now `release.config.cjs` (its proposal still names `.releaserc.json`).
+- Archive after task 5.4 has been observed.

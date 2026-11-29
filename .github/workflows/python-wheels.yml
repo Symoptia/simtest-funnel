@@ -1,0 +1,357 @@
+name: Python wheels
+
+# Builds the Python distributions of one or both release lines and
+# smoke-tests them on their own platforms in clean environments:
+#
+#   library  (lib_ref)  simtest-funnel abi3 wheels for Linux, macOS and
+#                       Windows plus the sdist (artifacts dist-*)
+#   server   (mcp_ref)  simtest-funnel-mcp wheel and sdist (artifact
+#                       mcp-dist), started over stdio on Linux, macOS and
+#                       Windows together with exactly the library version
+#                       it pins
+#
+# Uploads only workflow artifacts; publishing to PyPI is done by
+# release.yml, which calls this workflow once per released line and uploads
+# a package only when every job here has passed for it.
+#
+# Run it by hand (Actions -> Python wheels -> Run workflow) to exercise the
+# builds without publishing anything; pull requests that change packaging
+# files run it for both lines.
+
+on:
+  workflow_call:
+    inputs:
+      lib_ref:
+        description: Git ref to build the library from; empty = no library build
+        type: string
+        required: false
+        default: ""
+      mcp_ref:
+        description: Git ref to build the server from; empty = no server build
+        type: string
+        required: false
+        default: ""
+      lib_from_run:
+        description: >-
+          The server's pinned library was built in this workflow run (artifacts
+          dist-*) by another call of this workflow; otherwise it comes from
+          this call's library build or, without one, from PyPI
+        type: boolean
+        required: false
+        default: false
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref (tag, branch or SHA) to build; empty = the selected branch
+        type: string
+        required: false
+        default: ""
+      lines:
+        description: >-
+          Which packages to build: both (the server is tested with the library
+          built here), library, or mcp (the server is tested with its pinned
+          library from PyPI)
+        type: choice
+        options: [both, library, mcp]
+        default: both
+  pull_request:
+    branches: [main, beta, develop]
+    paths:
+      - crates/simtest-funnel-python/Cargo.toml
+      - crates/simtest-funnel-python/pyproject.toml
+      - python/simtest-funnel-mcp/pyproject.toml
+      - scripts/wheel_smoke.py
+      - .github/workflows/python-wheels.yml
+      - .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same maturin as uv.lock (dev group), so local and release builds agree.
+  MATURIN_VERSION: v1.16.0
+  # Lowest and newest supported Python: every wheel is smoke-tested with both.
+  SMOKE_PYTHONS: "3.11 3.14"
+
+jobs:
+  # What to build, from which ref, and where the server's library comes from.
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      lib: ${{ steps.plan.outputs.lib }}
+      lib_ref: ${{ steps.plan.outputs.lib_ref }}
+      mcp: ${{ steps.plan.outputs.mcp }}
+      mcp_ref: ${{ steps.plan.outputs.mcp_ref }}
+      mcp_library: ${{ steps.plan.outputs.mcp_library }}
+    steps:
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          LIB_REF: ${{ inputs.lib_ref }}
+          MCP_REF: ${{ inputs.mcp_ref }}
+          LIB_FROM_RUN: ${{ inputs.lib_from_run }}
+          REF: ${{ inputs.ref }}
+          LINES: ${{ inputs.lines }}
+          SHA: ${{ github.sha }}
+        run: |
+          case $EVENT in
+            workflow_dispatch)
+              ref=${REF:-$SHA}
+              lib_ref=""; mcp_ref=""
+              if [ "$LINES" != mcp ]; then lib_ref=$ref; fi
+              if [ "$LINES" != library ]; then mcp_ref=$ref; fi
+              ;;
+            pull_request)
+              lib_ref=$SHA; mcp_ref=$SHA ;;
+            *)
+              lib_ref=$LIB_REF; mcp_ref=$MCP_REF ;;
+          esac
+          if [ -n "$lib_ref" ] || [ "$LIB_FROM_RUN" = true ]; then library=artifacts; else library=pypi; fi
+          {
+            echo "lib=$([ -n "$lib_ref" ] && echo true || echo false)"
+            echo "lib_ref=$lib_ref"
+            echo "mcp=$([ -n "$mcp_ref" ] && echo true || echo false)"
+            echo "mcp_ref=$mcp_ref"
+            echo "mcp_library=$library"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  sdist:
+    name: sdist
+    needs: plan
+    if: needs.plan.outputs.lib == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.lib_ref }}
+      - name: Build the simtest-funnel sdist
+        uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          command: sdist
+          working-directory: crates/simtest-funnel-python
+          args: --out ../../dist
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      # The sdist must build on its own: install it into a clean environment
+      # (compiling the vendored Rust sources with the runner's toolchain),
+      # then run the smoke test with the lowest and newest Python.
+      - name: Install the sdist and smoke-test it
+        working-directory: ${{ runner.temp }}
+        run: |
+          for py in $SMOKE_PYTHONS; do
+            uv venv --python "$py" "sdist-$py"
+            uv pip install --no-cache --python "sdist-$py" \
+              "$GITHUB_WORKSPACE"/dist/simtest_funnel-*.tar.gz
+            "sdist-$py/bin/python" "$GITHUB_WORKSPACE/scripts/wheel_smoke.py"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  build:
+    name: build ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.lib == 'true'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { name: manylinux-x86_64, runner: ubuntu-24.04, target: x86_64, manylinux: "2014" }
+          - { name: manylinux-aarch64, runner: ubuntu-24.04-arm, target: aarch64, manylinux: "2014" }
+          - { name: musllinux-x86_64, runner: ubuntu-24.04, target: x86_64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { name: musllinux-aarch64, runner: ubuntu-24.04, target: aarch64-unknown-linux-musl, manylinux: musllinux_1_2 }
+          - { name: macos-x86_64, runner: macos-15, target: x86_64-apple-darwin }
+          - { name: macos-arm64, runner: macos-15, target: aarch64-apple-darwin }
+          - { name: windows-x64, runner: windows-2025, target: x86_64-pc-windows-msvc }
+          - { name: windows-arm64, runner: windows-11-arm, target: aarch64-pc-windows-msvc }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.lib_ref }}
+      # Linux builds run in maturin-action's manylinux/musllinux containers,
+      # which bring their own Rust; macOS and Windows build on the host.
+      - if: runner.os != 'Linux'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: ${{ env.MATURIN_VERSION }}
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          working-directory: crates/simtest-funnel-python
+          # Relative to working-directory: the same path on the host and in
+          # maturin-action's Linux containers.
+          args: --release --out ../../dist
+      - name: Check the wheel is a single abi3 wheel
+        shell: bash
+        run: |
+          ls -l dist
+          test "$(find dist -name '*.whl' | wc -l)" -eq 1
+          ls dist/*-cp311-abi3-*.whl
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  # Each library wheel is installed on a fresh runner of its own platform
+  # (no Rust, no build tree), with the lowest and newest supported Python.
+  smoke:
+    name: smoke ${{ matrix.name }}
+    needs: [plan, sdist, build]
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: manylinux-x86_64, runner: ubuntu-24.04 }
+          - { name: manylinux-aarch64, runner: ubuntu-24.04-arm }
+          - { name: musllinux-x86_64, runner: ubuntu-24.04, musl: true }
+          - { name: musllinux-aarch64, runner: ubuntu-24.04-arm, musl: true }
+          - { name: macos-x86_64, runner: macos-15-intel }
+          - { name: macos-arm64, runner: macos-15 }
+          - { name: windows-x64, runner: windows-2025 }
+          - { name: windows-arm64, runner: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.lib_ref }}
+          sparse-checkout: scripts/wheel_smoke.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist
+      # musllinux: no musl Python on the runner; use the official Alpine
+      # images.
+      - if: matrix.musl
+        name: Smoke-test in Alpine containers
+        run: |
+          for py in $SMOKE_PYTHONS; do
+            docker run --rm -v "$PWD:/w:ro" "python:$py-alpine" sh -euc '
+              python -m venv /tmp/venv
+              /tmp/venv/bin/pip install --quiet /w/dist/*.whl
+              cd /tmp && /tmp/venv/bin/python /w/scripts/wheel_smoke.py'
+          done
+      - if: ${{ !matrix.musl }}
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      - if: ${{ !matrix.musl }}
+        name: Smoke-test in clean virtual environments
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        run: |
+          for py in $SMOKE_PYTHONS; do
+            # On Windows arm64 uv picks an emulated x86-64 interpreter by
+            # default; ask for the native one so the arm64 wheel is tested.
+            request="$py"
+            if [ "$RUNNER_OS" = Windows ] && [ "$RUNNER_ARCH" = ARM64 ]; then
+              request="cpython-$py-windows-aarch64-none"
+            fi
+            uv venv --python "$request" "smoke-$py"
+            uv pip install --python "smoke-$py" "$GITHUB_WORKSPACE"/dist/*.whl
+            if [ "$RUNNER_OS" = Windows ]; then
+              python="smoke-$py/Scripts/python.exe"
+            else
+              python="smoke-$py/bin/python"
+            fi
+            "$python" "$GITHUB_WORKSPACE/scripts/wheel_smoke.py"
+          done
+
+  mcp-dist:
+    name: MCP server wheel and sdist
+    needs: plan
+    if: needs.plan.outputs.mcp == 'true'
+    runs-on: ubuntu-24.04
+    outputs:
+      pin: ${{ steps.pin.outputs.pin }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.mcp_ref }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      - name: Build the simtest-funnel-mcp wheel and sdist
+        run: uv build --package simtest-funnel-mcp --out-dir mcp-dist
+      - id: pin
+        name: Read the exact library pin
+        run: |
+          pin=$(grep -o '"simtest-funnel==[^"]*"' python/simtest-funnel-mcp/pyproject.toml | sed 's/"simtest-funnel==\(.*\)"/\1/')
+          test -n "$pin"
+          echo "pin=$pin" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mcp-dist
+          path: mcp-dist/*
+          if-no-files-found: error
+
+  # The server wheel is installed with exactly the library version it pins
+  # (uv refuses any other version): the library wheel built in this run, or
+  # `simtest-funnel==<pin>` from PyPI, given as a first-party requirement so
+  # a pre-release pin resolves even once the library has final releases.
+  # Then the server is started over stdio. One row per operating system;
+  # Windows ARM64 is left out because `cryptography` (needed by the mcp SDK)
+  # has no win_arm64 wheel (uv's default Python there is the x64 one).
+  smoke-mcp:
+    name: smoke MCP server ${{ matrix.name }}
+    needs: [plan, mcp-dist, build]
+    if: >-
+      !cancelled() && needs.mcp-dist.result == 'success' &&
+      (needs.build.result == 'success' || needs.build.result == 'skipped')
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: manylinux-x86_64, runner: ubuntu-24.04 }
+          - { name: macos-arm64, runner: macos-15 }
+          - { name: windows-x64, runner: windows-2025 }
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.plan.outputs.mcp_ref }}
+          sparse-checkout: scripts/wheel_smoke.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: mcp-dist
+          path: mcp-dist
+      - if: needs.plan.outputs.mcp_library == 'artifacts'
+        uses: actions/download-artifact@v8
+        with:
+          name: dist-${{ matrix.name }}
+          path: dist
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      - name: Smoke-test the server with its pinned library
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          PIN: ${{ needs.mcp-dist.outputs.pin }}
+          LIBRARY: ${{ needs.plan.outputs.mcp_library }}
+        run: |
+          if [ "$LIBRARY" = artifacts ]; then
+            library=("$GITHUB_WORKSPACE"/dist/*.whl)
+          else
+            library=("simtest-funnel==$PIN")
+          fi
+          for py in $SMOKE_PYTHONS; do
+            uv venv --python "$py" "smoke-$py"
+            uv pip install --python "smoke-$py" "$GITHUB_WORKSPACE"/mcp-dist/*.whl "${library[@]}"
+            if [ "$RUNNER_OS" = Windows ]; then
+              python="smoke-$py/Scripts/python.exe"
+            else
+              python="smoke-$py/bin/python"
+            fi
+            "$python" "$GITHUB_WORKSPACE/scripts/wheel_smoke.py" --mcp --expect-library "$PIN"
+          done

@@ -1,0 +1,327 @@
+name: Release
+
+# Two version lines (release.config.cjs; MAINTAINER.md, "Release lines"):
+#
+#   release-lib  library line on every push to main or beta: Rust crate,
+#                Python library, npm SDK (published by semantic-release
+#                itself), docs site; tags v<version>
+#   release-mcp  server line on pushes to beta, after release-lib, on the
+#                commit release-lib left: simtest-funnel-mcp, its exact
+#                library pin and the Claude Code plugin's version and server
+#                pin (same release commit); tags mcp-v<version>
+#
+# Each line's builds, smoke tests and uploads depend only on its own
+# release job, so a failing server step never stops the library's
+# publication; the server's PyPI upload also waits for the library's when
+# both released in the run, and its smoke tests install exactly the pinned
+# library version.
+#
+# Run it by hand (Actions -> Release -> Run workflow, or
+# `gh workflow run release.yml --ref beta`) for a dry run: it reports the
+# next version of each line and the server's pin, and publishes nothing.
+
+on:
+  push:
+    branches: [main, beta]
+  workflow_dispatch:
+
+# One release run per branch at a time (never cancelled): a push that
+# arrives while a run is releasing is released by its own run afterwards.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  dry-run:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      # semantic-release checks push access even in a dry run.
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_TOKEN }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: npm ci --prefix scripts/release --no-audit --no-fund
+      - name: Next versions (semantic-release --dry-run of both lines)
+        run: bash scripts/release/preview.sh
+
+  release-lib:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    outputs:
+      published: ${{ steps.result.outputs.published }}
+      version: ${{ steps.result.outputs.version }}
+      head: ${{ steps.result.outputs.head }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GH_TOKEN }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 9
+      # prepareCmd (release.config.cjs) refreshes uv.lock with `uv lock`
+      # (scripts/release/refresh-lockfiles.sh); Cargo.lock uses the Rust
+      # toolchain above. uv is pinned to the version that wrote uv.lock: a
+      # newer uv rewrites the lockfile format and the script's guard
+      # rejects the diff.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      # Build the publishable, self-contained SDK bundle (wasm glue + dist)
+      # before semantic-release so @semantic-release/npm packs real artifacts.
+      - run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - run: cd packages/sdk && pnpm install
+      - run: cd packages/sdk && pnpm build
+      # npm trusted publishing (OIDC) requires npm >= 11.5.1; the version
+      # bundled with Node is too old, so upgrade it explicitly.
+      - run: npm install -g npm@latest
+      # semantic-release and its plugins at the exact versions of
+      # scripts/release/package-lock.json.
+      - run: npm ci --prefix scripts/release --no-audit --no-fund
+      - run: scripts/release/node_modules/.bin/semantic-release
+        env:
+          RELEASE_LINE: library
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      - id: result
+        run: |
+          echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          if [ -f .release-version ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "version=$(cat .release-version)" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Runs after release-lib on the commit it left (its release commit, or the
+  # pushed commit), so a server release in the same run pins the library
+  # version just released. scripts/release/pin-library.sh stops the server
+  # release before anything is tagged unless the pinned library was released
+  # in this run or is on PyPI.
+  release-mcp:
+    needs: release-lib
+    if: github.event_name == 'push' && github.ref_name == 'beta'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.result.outputs.published }}
+      version: ${{ steps.result.outputs.version }}
+      pin: ${{ steps.result.outputs.pin }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release-lib.outputs.head }}
+          fetch-depth: 0
+          token: ${{ secrets.GH_TOKEN }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      # refresh-lockfiles.sh runs `cargo update --workspace` (a no-op for
+      # the server) and `uv lock` with the uv that wrote uv.lock.
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      - run: npm ci --prefix scripts/release --no-audit --no-fund
+      - run: scripts/release/node_modules/.bin/semantic-release
+        env:
+          RELEASE_LINE: simtest-funnel-mcp
+          LIB_RELEASED_VERSION: ${{ needs.release-lib.outputs.version }}
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+      - id: result
+        run: |
+          if [ -f .release-mcp-version ]; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "version=$(cat .release-mcp-version)" >> "$GITHUB_OUTPUT"
+            pin=$(grep -o '"simtest-funnel==[^"]*"' python/simtest-funnel-mcp/pyproject.toml | sed 's/"simtest-funnel==\(.*\)"/\1/')
+            echo "pin=$pin" >> "$GITHUB_OUTPUT"
+            echo "simtest-funnel-mcp $(cat .release-mcp-version) pins simtest-funnel==$pin" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # Library distributions (abi3 wheels for every platform and the sdist),
+  # built from the library tag and smoke-tested on their own platforms.
+  # Uploads workflow artifacts only; publish-pypi-lib uploads them to PyPI.
+  wheels-lib:
+    needs: release-lib
+    if: needs.release-lib.outputs.published == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/python-wheels.yml
+    with:
+      lib_ref: v${{ needs.release-lib.outputs.version }}
+
+  # The server's wheel and sdist, built from the server tag and smoke-tested
+  # against exactly the library version it pins: this run's library wheels
+  # when the library released too (then it waits for wheels-lib), otherwise
+  # that version from PyPI.
+  wheels-mcp:
+    needs: [release-lib, release-mcp, wheels-lib]
+    if: >-
+      !cancelled() && needs.release-mcp.outputs.published == 'true' &&
+      (needs.release-lib.outputs.published != 'true' || needs.wheels-lib.result == 'success')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/python-wheels.yml
+    with:
+      mcp_ref: mcp-v${{ needs.release-mcp.outputs.version }}
+      lib_from_run: ${{ needs.release-lib.outputs.published == 'true' }}
+
+  # One PyPI upload per package. Each runs only when every build and smoke
+  # job of its package has passed, so a failing platform never leaves a
+  # partial release on PyPI. Recovery from any failure here or in the wheel
+  # jobs: re-run the failed jobs of this workflow run (everything builds
+  # from the tags; --skip-existing completes an interrupted upload).
+  publish-pypi-lib:
+    needs: [release-lib, wheels-lib]
+    runs-on: ubuntu-24.04
+    if: needs.release-lib.outputs.published == 'true'
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      - name: Check the distribution set
+        env:
+          RELEASE_VERSION: ${{ needs.release-lib.outputs.version }}
+        run: |
+          ls -l dist
+          # 1.0.0-beta.18 -> 1.0.0b18 (PEP 440, as in the file names)
+          version=$(echo "$RELEASE_VERSION" | sed -E 's/-alpha\./a/; s/-beta\./b/; s/-rc\./rc/')
+          count() { find "$1" -type f -name "$2" | wc -l; }
+          test "$(count dist "simtest_funnel-$version-cp311-abi3-*.whl")" -eq 8
+          test -f "dist/simtest_funnel-$version.tar.gz"
+          test "$(count dist '*')" -eq 9
+          uvx twine check --strict dist/*
+      - name: Upload to PyPI
+        run: uvx twine upload --non-interactive --skip-existing dist/*
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+
+  # simtest-funnel-mcp pins simtest-funnel exactly: when both released, the
+  # library's upload must have succeeded first; otherwise the pinned version
+  # is already on PyPI (checked by pin-library.sh before the tag).
+  publish-pypi-mcp:
+    needs: [release-lib, release-mcp, wheels-mcp, publish-pypi-lib]
+    runs-on: ubuntu-24.04
+    if: >-
+      !cancelled() && needs.release-mcp.outputs.published == 'true' &&
+      needs.wheels-mcp.result == 'success' &&
+      (needs.release-lib.outputs.published != 'true' || needs.publish-pypi-lib.result == 'success')
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: mcp-dist
+          path: mcp-dist
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.25"
+      - name: Check the distribution set
+        env:
+          MCP_VERSION: ${{ needs.release-mcp.outputs.version }}
+          MCP_PIN: ${{ needs.release-mcp.outputs.pin }}
+        run: |
+          ls -l mcp-dist
+          count() { find "$1" -type f -name "$2" | wc -l; }
+          test -f "mcp-dist/simtest_funnel_mcp-$MCP_VERSION-py3-none-any.whl"
+          test -f "mcp-dist/simtest_funnel_mcp-$MCP_VERSION.tar.gz"
+          test "$(count mcp-dist '*')" -eq 2
+          # The wheel's metadata carries exactly the pin release-mcp wrote.
+          unzip -p "mcp-dist/simtest_funnel_mcp-$MCP_VERSION-py3-none-any.whl" \
+            "simtest_funnel_mcp-$MCP_VERSION.dist-info/METADATA" \
+            | grep -Fx "Requires-Dist: simtest-funnel==$MCP_PIN"
+          uvx twine check --strict mcp-dist/*
+      - name: Upload to PyPI
+        run: uvx twine upload --non-interactive --skip-existing mcp-dist/*
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+      # The Claude Code plugin on beta pins this version from the release
+      # commit on (scripts/release/plugin-version.sh). Start it the way the
+      # plugin does, from PyPI, so that a version the plugin cannot install
+      # fails this run instead of passing silently. PyPI's index can lag
+      # the upload by a minute or two.
+      - name: Check that the plugin's pinned server starts from PyPI
+        env:
+          MCP_VERSION: ${{ needs.release-mcp.outputs.version }}
+        run: |
+          for attempt in $(seq 1 20); do
+            if out=$(uvx --refresh --from "simtest-funnel-mcp==$MCP_VERSION" simtest-funnel-mcp --version 2>&1) &&
+              grep -q "^simtest-funnel-mcp $MCP_VERSION " <<<"$out"; then
+              echo "$out"
+              echo "Plugin server simtest-funnel-mcp==$MCP_VERSION starts from PyPI: $out" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "attempt $attempt: not yet installable ($out)"
+            sleep 15
+          done
+          echo "::error::simtest-funnel-mcp==$MCP_VERSION does not start from PyPI; the plugin on beta pins it"
+          exit 1
+
+  publish-crate:
+    needs: release-lib
+    runs-on: ubuntu-latest
+    if: needs.release-lib.outputs.published == 'true'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: v${{ needs.release-lib.outputs.version }}
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo publish -p simtest-funnel-core
+              --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+
+  publish-docs:
+    needs: release-lib
+    runs-on: ubuntu-latest
+    if: needs.release-lib.outputs.published == 'true'
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 9
+      - run: npm install -g wrangler@latest
+      - run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - run: pip install uv "maturin[patchelf]"
+      - run: cargo doc --no-deps --workspace --exclude simtest-funnel-python
+      - run: cp docs/index.html target/doc/index.html
+      - name: Build Python API reference (pdoc)
+        run: |
+          uv sync
+          cd crates/simtest-funnel-python && maturin develop --uv
+          cd ../.. && uv run pdoc simtest.funnel -o target/doc/python
+      - name: Build TypeScript API reference (typedoc)
+        run: make docs-js
+      - name: Build browser demo into target/doc/demo
+        run: make demo
+      - run: wrangler pages deploy target/doc
+              --project-name simtest-funnel
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
