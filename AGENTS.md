@@ -28,9 +28,10 @@ simtest-funnel/
 ├── tests/
 │   └── python/                    # pytest integration tests
 ├── plugins/
-│   └── simtest-funnel/            # Agent skill (+ evals); released with the MCP server
+│   └── simtest-funnel/            # Claude Code plugin: agent skill, server config (+ evals); released with the MCP server
 ├── scripts/                       # Helper scripts (secrets, setup)
 │   └── release/                   # Release tooling: path filter, pin guard, dry run
+├── .claude-plugin/                # Plugin marketplace "symoptia" (server line)
 ├── scratch/                       # Plans and working documents
 ├── .github/                       # CI workflows, Dependabot, copilot-instructions
 ├── Cargo.toml                     # Workspace root
@@ -134,6 +135,12 @@ When adding a new function:
    `crates/simtest-funnel-wasm/src/lib.rs`, re-export in
    `packages/sdk/src/index.ts`, add vitest tests.
 
+When changing the MCP server's tools, arguments, start-up options or
+environment variables, keep `python/simtest-funnel-mcp/tests/test_mcp_skill.py`
+passing: it checks the agent skill in `plugins/simtest-funnel/` (tool-call
+examples, option and variable names, quoted numbers) against the server
+built from the same commit. Fix the skill in the same change.
+
 ---
 
 ## Coding Conventions
@@ -230,12 +237,18 @@ Procedures"):
   version (`simtest-funnel==<V>`); every library release on `beta` is
   followed in the same run by a server patch that moves the pin.
 - A `feat`/`fix`/`perf`/breaking commit releases the server line when it
-  changes `python/simtest-funnel-mcp/` or `plugins/simtest-funnel/`, the
+  changes `python/simtest-funnel-mcp/`, `plugins/simtest-funnel/` or
+  `.claude-plugin/`, the
   library line when it changes any other file except `uv.lock`, both when
   it touches both. Keep server-only changes out of library files (and vice
   versa) to avoid releasing a line by accident; use `ci`, `chore`, `docs`,
   `test` or `refactor` for changes that should release nothing.
-- Never edit versions, the pin or the changelogs by hand; never create
+- Skill and plugin changes reach users only through a server release: use
+  `feat(skill)` / `fix(skill)` for them (`docs`, `chore` etc. release
+  nothing). The plugin version, its `simtest-funnel-mcp==<V>` pin and the
+  skill's `metadata.version` equal the server version and are written only
+  by the server release commit (`scripts/release/plugin-version.sh`).
+- Never edit versions, the pins or the changelogs by hand; never create
   `v*` / `mcp-v*` tags by hand (the one-time bootstrap tag excepted).
 - Check what a push would release: `gh workflow run release.yml --ref beta`
   (dry run) or `make release-dry-run` (local rehearsal).
