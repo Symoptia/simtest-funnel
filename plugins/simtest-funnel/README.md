@@ -47,8 +47,9 @@ The plugin version is the version of `simtest-funnel-mcp` it starts
 (`uvx --from simtest-funnel-mcp==<version>`); both change together with
 each server release. Auto-update is off for third-party marketplaces: turn
 it on under `/plugin` > Marketplaces > `symoptia`, or update by hand with
-`/plugin marketplace update symoptia` (in a session) or
-`claude plugin update simtest-funnel@symoptia` (in a shell).
+`/plugin marketplace update symoptia` (in a session) or, in a shell,
+`claude plugin marketplace update symoptia` followed by
+`claude plugin update simtest-funnel@symoptia`; then restart the session.
 
 Registering the server yourself (`claude mcp add`, other clients) remains
 possible; see the [server README](../../python/simtest-funnel-mcp/README.md#registering-the-server).

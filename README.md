@@ -248,6 +248,23 @@ claude mcp add simtest-funnel -- uvx simtest-funnel-mcp      # from PyPI
 claude mcp add simtest-funnel -- uv run --directory "$PWD" --quiet simtest-funnel-mcp  # from this checkout
 ```
 
+**Claude Code plugin.** The `simtest-funnel` plugin installs the server
+together with an agent skill (`funnel-signal-comparison`) that teaches the
+workflow: explicit tolerances, several tolerance sets per call, reading
+violations, plots only when useful, pytest snippets for CI. Server releases
+are made on `beta`, so add the marketplace from that branch (requires
+[uv](https://docs.astral.sh/uv/)):
+
+```text
+/plugin marketplace add Symoptia/simtest-funnel#beta
+/plugin install simtest-funnel@symoptia
+```
+
+The plugin pins the exact server version it starts; auto-update is off for
+third-party marketplaces (turn it on under `/plugin` → Marketplaces, or run
+`/plugin marketplace update symoptia`). Settings, channels and manual
+registration: [package README](python/simtest-funnel-mcp/README.md#claude-code-plugin-server-and-skill).
+
 This repository ships a [`.mcp.json`](.mcp.json) that starts the server from
 the workspace with `uv run`. See the [package README](python/simtest-funnel-mcp/README.md)
 for the tools, the tolerance coefficients, where plot files may be written,

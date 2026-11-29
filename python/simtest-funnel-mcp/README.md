@@ -649,9 +649,62 @@ per server process, thanks to the cache).
 
 ## Registering the server
 
+### Claude Code plugin (server and skill)
+
+The `simtest-funnel` plugin for Claude Code installs this server together
+with the `funnel-signal-comparison` skill, which teaches the agent the
+workflow around the tools (explicit tolerances, several tolerance sets in
+one call, reading violations, plots only when useful, pytest snippets for
+CI). The plugin is published from a marketplace in this repository,
+`symoptia`. Prerequisite: [uv](https://docs.astral.sh/uv/) on `PATH`.
+
+In a Claude Code session:
+
+```text
+/plugin marketplace add Symoptia/simtest-funnel#beta
+/plugin install simtest-funnel@symoptia
+/reload-plugins
+```
+
+or in a shell:
+
+```bash
+claude plugin marketplace add Symoptia/simtest-funnel#beta
+claude plugin install simtest-funnel@symoptia
+```
+
+- **Why `#beta`:** server releases are made on the `beta` branch only, so
+  only `beta` carries a released plugin. Use it until a stable release
+  exists on `main`. To switch channels later, remove the marketplace
+  (`claude plugin marketplace remove symoptia`) and add the other branch.
+- **Versions:** the plugin's version is the server version it starts
+  (`uvx --from simtest-funnel-mcp==<version> simtest-funnel-mcp`, an exact
+  pin, so uv's cache or pre-releases never pick another version). Both
+  change together with each server release.
+- **Updates:** auto-update is off for third-party marketplaces. Turn it on
+  under `/plugin` → Marketplaces → `symoptia`, or update by hand with
+  `/plugin marketplace update symoptia` in a session or, in a shell,
+  `claude plugin marketplace update symoptia` followed by
+  `claude plugin update simtest-funnel@symoptia` (the second alone does
+  not refresh the marketplace), then restart the session.
+- **Settings** (optional, both empty by default; set them under `/plugin`
+  in the plugin's options, with
+  `claude plugin configure simtest-funnel@symoptia`, or at install time
+  with `--config allow_hosts=previous-runs-api.open-meteo.com`):
+  `allow_hosts`, comma-separated host names whose https URLs the server may
+  read (sets `SIMTEST_FUNNEL_MCP_ALLOW_HOSTS`; empty: network access off),
+  and `output_dir`, a directory outside the project where plot files may be
+  written (sets `SIMTEST_FUNNEL_MCP_OUTPUT_DIR`; empty: only the project's
+  workspace roots). Restart the session after a change.
+- `/mcp` lists the server as `plugin:simtest-funnel:simtest-funnel`; the
+  skill is `simtest-funnel:funnel-signal-comparison`.
+
+Registering the server by hand (below) keeps working, with or without the
+plugin; do not do both, or the tools appear twice.
+
 ### Claude Code
 
-Once published to PyPI:
+Without the plugin, from PyPI:
 
 ```bash
 claude mcp add simtest-funnel -- uvx simtest-funnel-mcp
